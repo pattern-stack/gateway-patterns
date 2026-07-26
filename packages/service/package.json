@@ -1,0 +1,19 @@
+{
+  "name": "@gateway-patterns/service",
+  "version": "0.1.0",
+  "description": "HTTP service: redaction API, OpenAI-compatible front door, policy UI and console",
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@gateway-patterns/core": "0.1.0",
+    "hono": "^4.6.14",
+    "@hono/node-server": "^1.13.7"
+  },
+  "devDependencies": { "typescript": "^5.7.2", "@types/node": "^22.10.2" },
+  "license": "MIT"
+}

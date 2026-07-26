@@ -78,8 +78,10 @@ services:
       start_period: 20s
 
   wrapper:
-    build: ./wrapper
-    image: pii-guard-wrapper:latest
+    build:
+      context: .
+      dockerfile: packages/service/Dockerfile
+    image: gateway-patterns-service:latest
     container_name: pii-wrapper
     restart: unless-stopped
     network_mode: host
@@ -90,6 +92,9 @@ services:
       PORT: ${WRAPPER_PORT}
       ANALYZER_URL: http://localhost:${ANALYZER_PORT}
       ANONYMIZER_URL: http://localhost:${ANONYMIZER_PORT}
+      GATEWAY_URL: http://localhost:8080
+      POSTGRES_HOST: ${PG_HOST}
+      PG_PORT: ${PG_PORT}
       POLICY_PATH: /data/policy.json
     volumes:
       - ./wrapper-data:/data
