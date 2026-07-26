@@ -1,0 +1,3 @@
+# Docs render as plain Markdown without these; install only to serve the site.
+mkdocs==1.6.1
+mkdocs-material==9.5.49
