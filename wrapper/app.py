@@ -7,6 +7,8 @@ callers send text and get redacted text back with no per-caller configuration.
 """
 
 import asyncio
+import math
+from collections import deque
 import hashlib
 import json
 import os
@@ -575,12 +577,30 @@ async def api_put_policy(policy: Policy):
 @app.post("/api/redact")
 async def api_redact(req: RedactRequest):
     policy = await ensure_policy()
+    redactor = Redactor(policy)
     started = time.perf_counter()
     try:
-        result = await redact_text(req.text, policy)
+        # Phases are timed apart so the console can show where the cost is.
+        # Detection is a network hop into an NLP model; everything after is
+        # local string work, and the ratio between them is the useful signal.
+        findings = await redactor.analyze(req.text)
+        detected_at = time.perf_counter()
     except httpx.HTTPError as exc:
         raise HTTPException(502, f"presidio error: {exc}")
-    result["elapsed_ms"] = round((time.perf_counter() - started) * 1000, 1)
+
+    docs = [(req.text, findings)]
+    redactor.assign(docs)
+    result = redactor.splice(req.text, findings)
+    finished = time.perf_counter()
+
+    METRICS.record(
+        analyzer_ms=(detected_at - started) * 1000,
+        pipeline_ms=(finished - detected_at) * 1000,
+        entities=len(result["entities"]),
+    )
+    result["mapping"] = redactor.mapping
+    result["resolved"] = redactor.audit
+    result["elapsed_ms"] = round((finished - started) * 1000, 1)
     return result
 
 
@@ -602,9 +622,15 @@ async def api_redact_messages(req: MessagesRequest):
     except httpx.HTTPError as exc:
         raise HTTPException(502, f"presidio error: {exc}")
 
+    detected_at = time.perf_counter()
     docs = [(m.content or "", f) for m, f in zip(req.messages, per_message)]
     redactor.assign(docs)
     results = [redactor.splice(text, findings) for text, findings in docs]
+    METRICS.record(
+        analyzer_ms=(detected_at - started) * 1000,
+        pipeline_ms=(time.perf_counter() - detected_at) * 1000,
+        entities=sum(len(r["entities"]) for r in results),
+    )
     return {
         "messages": [
             {"role": m.role, "content": r["text"]} for m, r in zip(req.messages, results)
@@ -688,14 +714,18 @@ async def openai_chat_completions(request: Request):
 
     # Only the message content is rewritten. Every other field — model, tools,
     # temperature, response_format — is forwarded untouched.
+    guard_started = time.perf_counter()
     try:
         contents = [m.get("content") if isinstance(m.get("content"), str) else ""
                     for m in messages]
         found = await asyncio.gather(*(redactor.analyze(c) for c in contents))
+        detected_at = time.perf_counter()
         redactor.assign(list(zip(contents, found)))
         results = [redactor.splice(c, f) for c, f in zip(contents, found)]
     except httpx.HTTPError as exc:
         raise HTTPException(502, f"redaction unavailable: {exc}")
+    analyzer_ms = (detected_at - guard_started) * 1000
+    pipeline_ms = (time.perf_counter() - detected_at) * 1000
 
     outbound = dict(body)
     outbound["messages"] = [
@@ -730,8 +760,11 @@ async def openai_chat_completions(request: Request):
                      "Cache-Control": "no-cache"},
         )
 
+    upstream_started = time.perf_counter()
     resp = await client.post(f"{GATEWAY_URL}/v1/chat/completions",
                              json=outbound, headers=headers, timeout=300.0)
+    upstream_ms = (time.perf_counter() - upstream_started) * 1000
+    rehydrate_started = time.perf_counter()
     restored = 0
     payload = resp.text
     if mapping:
@@ -742,6 +775,15 @@ async def openai_chat_completions(request: Request):
             # Not JSON (an upstream error page, say) — fall back to text, covering
             # both wire forms since we can't tell how it was encoded.
             payload, restored = rehydrate(payload, escaped_mapping(mapping))
+
+    # Rehydration is part of what the guard costs, so it belongs in the same
+    # bucket as detection — recorded against the upstream call it wrapped.
+    METRICS.record(
+        analyzer_ms=analyzer_ms,
+        pipeline_ms=pipeline_ms + (time.perf_counter() - rehydrate_started) * 1000,
+        upstream_ms=upstream_ms,
+        entities=entity_count,
+    )
 
     return Response(
         content=payload,
@@ -781,6 +823,96 @@ async def openai_passthrough(path: str, request: Request):
     )
     return Response(content=resp.content, status_code=resp.status_code,
                     media_type=resp.headers.get("content-type"))
+
+
+# ------------------------------------------------------------------- metrics
+
+class Metrics:
+    """A rolling window of what this layer costs.
+
+    Deliberately not persisted. The question it answers is "how is the guard
+    behaving right now", and for that a restart-clean slate is correct — a
+    durable series belongs in Prometheus or the audit table, not here.
+
+    Two numbers matter and they are different. `guard_ms` is the latency this
+    layer adds. `upstream_ms` is what the model call took anyway. Absolute
+    milliseconds sound alarming until you see them beside a three-second
+    completion, which is why the proxy path records both.
+    """
+
+    def __init__(self, size: int = 240):
+        self._samples: deque[dict] = deque(maxlen=size)
+
+    def record(self, *, analyzer_ms: float, pipeline_ms: float,
+               upstream_ms: float | None = None, entities: int = 0) -> None:
+        self._samples.append({
+            "analyzer_ms": round(analyzer_ms, 2),
+            "pipeline_ms": round(pipeline_ms, 2),
+            "guard_ms": round(analyzer_ms + pipeline_ms, 2),
+            "upstream_ms": round(upstream_ms, 2) if upstream_ms is not None else None,
+            "entities": entities,
+        })
+
+    @staticmethod
+    def _pct(values: list[float], q: float) -> float:
+        if not values:
+            return 0.0
+        ordered = sorted(values)
+        # Nearest-rank: no interpolation between samples we actually measured.
+        idx = min(len(ordered) - 1, max(0, math.ceil(q * len(ordered)) - 1))
+        return round(ordered[idx], 2)
+
+    def snapshot(self) -> dict:
+        samples = list(self._samples)
+        if not samples:
+            return {"count": 0, "series": [], "guard": {}, "split": {}, "overhead_pct": None}
+
+        guard = [s["guard_ms"] for s in samples]
+        analyzer = [s["analyzer_ms"] for s in samples]
+        pipeline = [s["pipeline_ms"] for s in samples]
+        proxied = [s for s in samples if s["upstream_ms"] is not None]
+
+        overhead_pct = None
+        if proxied:
+            # Share of wall-clock the guard is responsible for on a real
+            # completion — the number that actually answers "what does this cost".
+            total = sum(s["guard_ms"] + s["upstream_ms"] for s in proxied)
+            if total > 0:
+                # Kept at three decimals deliberately: against a multi-second
+                # completion the honest answer is a small fraction of a percent,
+                # and rounding it to 0.0 here would read as "not measured".
+                overhead_pct = round(sum(s["guard_ms"] for s in proxied) / total * 100, 3)
+
+        mean = lambda xs: round(sum(xs) / len(xs), 2) if xs else 0.0
+        return {
+            "count": len(samples),
+            "series": guard[-90:],
+            "guard": {
+                "p50": self._pct(guard, 0.50),
+                "p95": self._pct(guard, 0.95),
+                "max": round(max(guard), 2),
+            },
+            "split": {
+                "analyzer_ms": mean(analyzer),
+                "pipeline_ms": mean(pipeline),
+                # Detection is the cost. Our own resolution and splicing is noise
+                # beside it — worth showing so tuning effort goes to the right place.
+                "analyzer_share": round(mean(analyzer) / mean(guard) * 100) if mean(guard) else 0,
+            },
+            "upstream": {
+                "count": len(proxied),
+                "p50": self._pct([s["upstream_ms"] for s in proxied], 0.50),
+            },
+            "overhead_pct": overhead_pct,
+        }
+
+
+METRICS = Metrics()
+
+
+@app.get("/api/console/metrics")
+async def api_console_metrics():
+    return METRICS.snapshot()
 
 
 # ------------------------------------------------------------------- console
