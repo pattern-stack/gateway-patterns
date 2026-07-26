@@ -1,10 +1,12 @@
 {
   "name": "gateway-patterns",
   "private": true,
-  "workspaces": ["packages/*"],
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
-    "build": "npm run build --workspaces --if-present",
+    "build": "npm run build --workspace @gateway-patterns/core && npm run build --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
-    "typecheck": "npm run typecheck --workspaces --if-present"
+    "typecheck": "npm run build --workspace @gateway-patterns/core && npm run typecheck --workspaces --if-present"
   }
 }
