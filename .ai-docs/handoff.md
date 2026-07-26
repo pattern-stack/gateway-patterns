@@ -1,7 +1,7 @@
 # Handoff — 2026-07-26
 
-**Branch:** `chore/sdlc-setup` (PR #4). Also open: PR #3 `feat/typescript-service`.
-**Last action:** Rendered `.claude/sdlc.yml` and authored `.claude/skills/gateway-stack/`.
+**Branch:** `main` — all five PRs merged, nothing open.
+**Last action:** Stood up `docs/` with mkdocs; five ADRs recording the decisions, 005 left Draft.
 **Next action:** Enable auth on both services, then author a skill + agent for managing
 admin settings across Bifrost and the wrapper. Start by reading the `gateway-stack` skill.
 **Obstacles:**
@@ -17,12 +17,14 @@ admin settings across Bifrost and the wrapper. Start by reading the `gateway-sta
 Stack runs in **LXC 504 `ai-gateway`** at `10.88.111.51` — five containers, host
 networking. `/opt/ai-gateway/` on the box; this repo is the source of truth.
 
-**LXC 505 `pii-guard` is stale.** It was the standalone Presidio stack before the
-consolidation; its compose is down but the container is still running. Destroy or stop it —
-left alone deliberately, since that is the user's call.
+**LXC 505 `pii-guard` is stopped**, not destroyed. It was the standalone Presidio stack
+before consolidation. Destroying it is the user's call; stopping was reversible.
 
-The `wrapper/` Python tree was removed in PR #3; `packages/core` + `packages/service` replace
-it. Git history keeps the Python if a behavioural reference is ever needed.
+`main` now matches what is deployed — the Python `wrapper/` tree is gone, replaced by
+`packages/core` + `packages/service`.
+
+Decisions are written down in `docs/adrs/`. **ADR-005 (session token storage) is Draft on
+purpose** — it is the fork blocking the session registry, and it should be settled early.
 
 Two tools were installed to `~/.local/bin` this session (`just`, `yq`) — the SDLC setup
 silently no-ops without them.
