@@ -93,6 +93,9 @@ def strip_accents(text: str) -> str:
 def normalize(text: str) -> str:
     text = strip_accents(text).casefold()
     text = re.sub(r"'s\b", "", text)
+    # Apostrophes bind rather than separate — O'Brien is one name, not two.
+    # Every other punctuation mark becomes a space.
+    text = re.sub(r"['’]", "", text)
     text = _PUNCT.sub(" ", text)
     return _WS.sub(" ", text).strip()
 
