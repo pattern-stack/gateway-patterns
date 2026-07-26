@@ -1,0 +1,95 @@
+# AI gateway stack — one LXC, five containers.
+#
+# host networking throughout: Docker's port-publishing path fails inside an
+# unprivileged LXC (read-only net.ipv4.ip_unprivileged_port_start). Each service
+# therefore owns a distinct port on the LXC's single address:
+#
+#   5432  postgres      (profile: local-db — omit when using external Postgres)
+#   5001  anonymizer    presidio
+#   5002  analyzer      presidio
+#   8080  bifrost       gateway API + UI
+#   8090  wrapper       PII policy API + control UI
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: ai-postgres
+    restart: unless-stopped
+    network_mode: host
+    profiles: ["local-db"]
+    environment:
+      POSTGRES_USER: ${PG_USER}
+      POSTGRES_PASSWORD: ${PG_PASSWORD}
+      POSTGRES_DB: ${PG_DB}
+      # Bifrost requires a UTF-8 database.
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+      PGPORT: ${PG_PORT}
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER} -d ${PG_DB} -p ${PG_PORT}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  bifrost:
+    build: ./bifrost
+    image: bifrost-local:latest
+    container_name: bifrost
+    restart: unless-stopped
+    network_mode: host
+    # Deliberately no depends_on — it would force the profiled postgres service
+    # to start even when an external database is configured. The restart policy
+    # covers the few seconds of cold-boot ordering instead.
+    volumes:
+      - ./bifrost/data:/app/data   # cp bifrost/config.json here on first run
+    env_file:
+      - .env
+
+  analyzer:
+    image: ghcr.io/data-privacy-stack/presidio-analyzer:latest
+    container_name: pii-analyzer
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      PORT: ${ANALYZER_PORT}
+      # Each worker loads its own copy of the spaCy model (~700MB). This is the
+      # burst lever — raise it with available RAM, not with replica count.
+      WORKERS: ${ANALYZER_WORKERS}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:5002/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  anonymizer:
+    image: ghcr.io/data-privacy-stack/presidio-anonymizer:latest
+    container_name: pii-anonymizer
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      PORT: ${ANONYMIZER_PORT}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:5001/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  wrapper:
+    build: ./wrapper
+    image: pii-guard-wrapper:latest
+    container_name: pii-wrapper
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      - analyzer
+      - anonymizer
+    environment:
+      PORT: ${WRAPPER_PORT}
+      ANALYZER_URL: http://localhost:${ANALYZER_PORT}
+      ANONYMIZER_URL: http://localhost:${ANONYMIZER_PORT}
+      POLICY_PATH: /data/policy.json
+    volumes:
+      - ./wrapper-data:/data

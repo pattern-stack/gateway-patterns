@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PII Guard</title>
+<style>
+  :root {
+    --ground:#F6F8F9; --surface:#FFF; --sunk:#EDF1F3; --line:#D6DEE3; --line-soft:#E6ECEF;
+    --ink:#101820; --ink-mid:#43535F; --ink-soft:#6B7C88;
+    --accent:#0B6F78; --accent-soft:#E0F0F1;
+    --ok:#17724A; --ok-soft:#DFF0E7; --warn:#96590C; --warn-soft:#F8ECD8;
+    --off:#8A98A3;
+    --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+    --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{
+      --ground:#0C1116; --surface:#141B22; --sunk:#101821; --line:#27333D; --line-soft:#1D2731;
+      --ink:#E3EAEF; --ink-mid:#A3B2BD; --ink-soft:#7C8B97;
+      --accent:#3FBAC4; --accent-soft:#10333A;
+      --ok:#57C48D; --ok-soft:#102C21; --warn:#E0A64F; --warn-soft:#2E2312;
+      --off:#5A6874;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--ground);color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:76rem;margin:0 auto;padding:2rem 1.5rem 6rem;display:flex;flex-direction:column;gap:2rem}
+  h1{font-size:1.5rem;letter-spacing:-.02em;margin:0;font-weight:640}
+  h2{font-size:1rem;letter-spacing:-.01em;margin:0;font-weight:640}
+  .eyebrow{font-family:var(--mono);font-size:.68rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-soft);margin:0}
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  .card-head{padding:1rem 1.25rem;border-bottom:1px solid var(--line-soft);display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+  .card-body{padding:1.25rem}
+  header.top{display:flex;align-items:flex-start;justify-content:space-between;gap:1.5rem;flex-wrap:wrap;padding-bottom:1.25rem;border-bottom:1px solid var(--line)}
+  .status{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+  .chip{font-family:var(--mono);font-size:.7rem;letter-spacing:.05em;padding:.28rem .55rem;border-radius:5px;border:1px solid var(--line);color:var(--ink-mid);background:var(--surface);white-space:nowrap}
+  .chip.ok{color:var(--ok);background:var(--ok-soft);border-color:transparent}
+  .chip.bad{color:var(--warn);background:var(--warn-soft);border-color:transparent}
+  .chip.dot::before{content:"";display:inline-block;width:.45rem;height:.45rem;border-radius:50%;background:currentColor;margin-right:.4rem;vertical-align:middle}
+  button{font:inherit;font-size:.875rem;cursor:pointer;border-radius:7px;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:.5rem .9rem}
+  button:hover{border-color:var(--accent)}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:560}
+  @media (prefers-color-scheme:dark){button.primary{color:#06181B}}
+  button.primary:hover{filter:brightness(1.08)}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  input,select,textarea{font:inherit;font-size:.85rem;background:var(--sunk);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:.35rem .5rem}
+  textarea{width:100%;font-family:var(--mono);font-size:.82rem;line-height:1.6;min-height:8rem;resize:vertical}
+  /* master switch */
+  .switch{position:relative;display:inline-block;width:2.6rem;height:1.45rem;flex:none}
+  .switch input{opacity:0;width:0;height:0;position:absolute}
+  .slider{position:absolute;inset:0;background:var(--off);border-radius:1rem;transition:background .15s}
+  .slider::before{content:"";position:absolute;height:1.05rem;width:1.05rem;left:.2rem;top:.2rem;background:#fff;border-radius:50%;transition:transform .15s}
+  .switch input:checked + .slider{background:var(--accent)}
+  .switch input:checked + .slider::before{transform:translateX(1.15rem)}
+  .switch input:focus-visible + .slider{outline:2px solid var(--accent);outline-offset:2px}
+  /* playground */
+  .play{display:grid;grid-template-columns:1fr 1fr;gap:1.25rem}
+  @media (max-width:52rem){.play{grid-template-columns:1fr}}
+  .out{background:var(--sunk);border:1px solid var(--line);border-radius:8px;padding:.75rem .85rem;font-family:var(--mono);font-size:.82rem;line-height:1.6;min-height:8rem;white-space:pre-wrap;word-break:break-word;overflow-x:auto}
+  .out mark{background:var(--accent-soft);color:var(--accent);border-radius:3px;padding:.05em .2em;font-weight:600}
+  .found{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.85rem}
+  .found .chip{font-size:.68rem}
+  .hint{font-size:.8rem;color:var(--ink-soft);margin:.5rem 0 0}
+  .hint code{font-family:var(--mono);font-size:.92em;background:var(--sunk);border:1px solid var(--line-soft);border-radius:4px;padding:.05em .3em}
+  .maptable{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:.76rem;margin-top:.5rem}
+  .maptable td{padding:.3rem .5rem;border-bottom:1px solid var(--line-soft);vertical-align:top}
+  .maptable td:first-child{color:var(--accent);white-space:nowrap;width:1%}
+  .maptable td:last-child{color:var(--ink-mid);word-break:break-all}
+  /* table */
+  .scroller{overflow-x:auto}
+  table{width:100%;border-collapse:collapse;font-size:.85rem}
+  th{font-family:var(--mono);font-size:.66rem;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-soft);font-weight:500;text-align:left;padding:.6rem .9rem;background:var(--sunk);border-bottom:1px solid var(--line);white-space:nowrap;position:sticky;top:0}
+  td{padding:.5rem .9rem;border-bottom:1px solid var(--line-soft);vertical-align:middle;font-variant-numeric:tabular-nums}
+  tr:last-child td{border-bottom:0}
+  tr.off td:not(.ent){opacity:.4}
+  td.ent{font-family:var(--mono);font-size:.78rem;white-space:nowrap}
+  td.ent .tag{color:var(--ink-soft);font-size:.66rem;margin-left:.4rem;letter-spacing:.06em}
+  .params{display:flex;gap:.35rem;align-items:center;flex-wrap:wrap}
+  .params input[type=text]{width:11rem}
+  .params input[type=number]{width:4.5rem}
+  .params input.mchar{width:3rem;text-align:center}
+  .params .na{color:var(--ink-soft);font-size:.8rem}
+  input[type=number].th{width:5rem}
+  /* save bar */
+  .savebar{position:fixed;left:0;right:0;bottom:0;background:var(--surface);border-top:1px solid var(--line);padding:.85rem 1.5rem;display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;transform:translateY(110%);transition:transform .18s}
+  .savebar.show{transform:none}
+  .savebar span{font-size:.85rem;color:var(--ink-mid)}
+  .toast{position:fixed;bottom:5.5rem;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--ground);padding:.6rem 1rem;border-radius:7px;font-size:.85rem;opacity:0;pointer-events:none;transition:opacity .2s}
+  .toast.show{opacity:1}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <div>
+      <p class="eyebrow">CT 505 · pii-guard</p>
+      <h1>PII Guard</h1>
+      <p class="hint">Presidio detection and anonymization behind one policy. Callers post text, get it back redacted.</p>
+    </div>
+    <div class="status" id="status"><span class="chip">checking…</span></div>
+  </header>
+
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <h2>Redaction</h2>
+        <p class="hint" id="masterHint">Loading…</p>
+      </div>
+      <label class="switch" title="Enable or bypass all redaction">
+        <input type="checkbox" id="master" />
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="card-head" style="border-bottom:0">
+      <div>
+        <h2>Distinguish occurrences</h2>
+        <p class="hint">Number each distinct value — <code>&lt;PERSON_1&gt;</code>, <code>&lt;PERSON_2&gt;</code> — instead of collapsing every person to one placeholder. Keeps the model able to tell two people apart, and lets replies be rehydrated.</p>
+      </div>
+      <label class="switch" title="Pseudonymise with stable per-value tokens">
+        <input type="checkbox" id="pseudo" />
+        <span class="slider"></span>
+      </label>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>Try it</h2>
+      <button id="testBtn" class="primary">Test</button>
+    </div>
+    <div class="card-body play">
+      <div>
+        <p class="eyebrow">Input</p>
+        <textarea id="input" spellcheck="false">Hi, I'm Doug McFarlane — reach me at douglas.g.mcfarlane@gmail.com or 416-555-0142. Card on file is 4111-1111-1111-1111 and the box is at 10.88.111.51.</textarea>
+        <p class="hint">Tests against the saved policy.</p>
+      </div>
+      <div>
+        <p class="eyebrow">Output</p>
+        <div class="out" id="output">—</div>
+        <div class="found" id="found"></div>
+        <div id="mapWrap" hidden>
+          <p class="eyebrow" style="margin-top:1rem">Reverse map</p>
+          <table class="maptable"><tbody id="mapRows"></tbody></table>
+          <p class="hint">Held for the life of one request. Send it to <code>/api/rehydrate</code> to restore the reply.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <h2>Entity policy</h2>
+        <p class="hint">Below its threshold, a detection is ignored. Raise it to cut false positives, lower it to catch more.</p>
+      </div>
+      <div class="status">
+        <button id="allOn">Enable all</button>
+        <button id="allOff">Disable all</button>
+      </div>
+    </div>
+    <div class="scroller">
+      <table>
+        <thead>
+          <tr><th>Entity</th><th>Detect</th><th>Min score</th><th>Action</th><th>Parameters</th></tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+</div>
+
+<div class="savebar" id="savebar">
+  <span id="saveMsg">Unsaved changes</span>
+  <div class="status">
+    <button id="revert">Revert</button>
+    <button id="save" class="primary">Save policy</button>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const OPERATORS = ["replace","redact","mask","hash","encrypt","keep"];
+const OP_HELP = {
+  replace:"swap for a placeholder", redact:"delete entirely", mask:"star out characters",
+  hash:"one-way hash", encrypt:"reversible with a key", keep:"detect but leave in place"
+};
+let policy = null, saved = null, dirty = false;
+
+const $ = id => document.getElementById(id);
+const clone = o => JSON.parse(JSON.stringify(o));
+
+function toast(msg){ const t=$("toast"); t.textContent=msg; t.classList.add("show"); setTimeout(()=>t.classList.remove("show"),1900); }
+function markDirty(){ dirty=true; $("savebar").classList.add("show"); $("testBtn").textContent="Save & test"; }
+function markClean(){ dirty=false; $("savebar").classList.remove("show"); $("testBtn").textContent="Test"; }
+
+async function loadStatus(){
+  try{
+    const h = await (await fetch("/health")).json();
+    const bits = [
+      `<span class="chip dot ${h.analyzer?"ok":"bad"}">analyzer</span>`,
+      `<span class="chip dot ${h.anonymizer?"ok":"bad"}">anonymizer</span>`,
+      `<span class="chip">${h.entities_active} entities active</span>`
+    ];
+    $("status").innerHTML = bits.join("");
+  }catch(e){ $("status").innerHTML = `<span class="chip bad dot">unreachable</span>`; }
+}
+
+async function loadPolicy(){
+  policy = await (await fetch("/api/policy")).json();
+  saved = clone(policy);
+  render();
+  markClean();
+}
+
+function setMasterHint(){
+  const n = Object.values(policy.entities).filter(r=>r.enabled).length;
+  $("masterHint").textContent = policy.enabled
+    ? `Active — ${n} entity ${n===1?"type":"types"} being detected and rewritten.`
+    : "Bypassed — text passes through untouched.";
+}
+
+function paramsCell(name, rule){
+  const op = rule.operator, t = op.type;
+  if(t === "replace")
+    return `<div class="params"><input type="text" data-e="${name}" data-f="new_value" value="${(op.new_value ?? "").replace(/"/g,"&quot;")}" placeholder="&lt;REDACTED&gt;" /></div>`;
+  if(t === "mask")
+    return `<div class="params">
+      <input class="mchar" type="text" maxlength="1" data-e="${name}" data-f="masking_char" value="${op.masking_char ?? "*"}" title="Mask character" />
+      <input type="number" min="1" max="64" data-e="${name}" data-f="chars_to_mask" value="${op.chars_to_mask ?? 12}" title="How many characters" />
+      <span class="na">chars</span></div>`;
+  if(t === "hash")
+    return `<div class="params"><select data-e="${name}" data-f="hash_type">
+      ${["sha256","sha512","md5"].map(h=>`<option ${op.hash_type===h?"selected":""}>${h}</option>`).join("")}
+    </select></div>`;
+  if(t === "encrypt")
+    return `<div class="params"><input type="text" data-e="${name}" data-f="key" value="${op.key ?? ""}" placeholder="32-char key" title="Needed to reverse" /></div>`;
+  return `<div class="params"><span class="na">—</span></div>`;
+}
+
+function render(){
+  $("master").checked = policy.enabled;
+  $("pseudo").checked = policy.pseudonymize !== false;
+  setMasterHint();
+  const names = Object.keys(policy.entities).sort();
+  $("rows").innerHTML = names.map(name=>{
+    const r = policy.entities[name];
+    return `<tr class="${r.enabled?"":"off"}">
+      <td class="ent">${name}</td>
+      <td><label class="switch"><input type="checkbox" data-e="${name}" data-f="enabled" ${r.enabled?"checked":""} /><span class="slider"></span></label></td>
+      <td><input class="th" type="number" min="0" max="1" step="0.05" data-e="${name}" data-f="threshold" value="${r.threshold}" /></td>
+      <td><select data-e="${name}" data-f="type" title="${OP_HELP[r.operator.type]||""}">
+        ${OPERATORS.map(o=>`<option value="${o}" ${r.operator.type===o?"selected":""}>${o}</option>`).join("")}
+      </select></td>
+      <td>${paramsCell(name, r)}</td>
+    </tr>`;
+  }).join("");
+}
+
+$("rows").addEventListener("change", e=>{
+  const el = e.target, name = el.dataset.e, field = el.dataset.f;
+  if(!name || !field) return;
+  const rule = policy.entities[name];
+  if(field === "enabled"){ rule.enabled = el.checked; el.closest("tr").classList.toggle("off", !el.checked); setMasterHint(); }
+  else if(field === "threshold"){ rule.threshold = Math.min(1, Math.max(0, parseFloat(el.value) || 0)); }
+  else if(field === "type"){
+    rule.operator = {type: el.value};
+    if(el.value === "replace") rule.operator.new_value = `<${name}>`;
+    if(el.value === "mask") Object.assign(rule.operator, {masking_char:"*", chars_to_mask:12, from_end:false});
+    if(el.value === "hash") rule.operator.hash_type = "sha256";
+    render();
+  }
+  else if(field === "chars_to_mask"){ rule.operator.chars_to_mask = parseInt(el.value,10) || 1; }
+  else { rule.operator[field] = el.value; }
+  markDirty();
+});
+
+$("master").addEventListener("change", e=>{ policy.enabled = e.target.checked; setMasterHint(); markDirty(); });
+$("pseudo").addEventListener("change", e=>{ policy.pseudonymize = e.target.checked; markDirty(); });
+$("allOn").addEventListener("click", ()=>{ Object.values(policy.entities).forEach(r=>r.enabled=true); render(); markDirty(); });
+$("allOff").addEventListener("click", ()=>{ Object.values(policy.entities).forEach(r=>r.enabled=false); render(); markDirty(); });
+$("revert").addEventListener("click", ()=>{ policy = clone(saved); render(); markClean(); toast("Reverted"); });
+
+async function savePolicy(){
+  const res = await fetch("/api/policy", {
+    method:"PUT", headers:{"Content-Type":"application/json"}, body: JSON.stringify(policy)
+  });
+  if(!res.ok){ toast("Save failed"); return false; }
+  saved = clone(policy); markClean(); loadStatus();
+  return true;
+}
+$("save").addEventListener("click", async ()=>{ if(await savePolicy()) toast("Policy saved"); });
+
+function esc(s){ return s.replace(/[&<>]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c])); }
+
+$("testBtn").addEventListener("click", async ()=>{
+  if(dirty && !(await savePolicy())) return;
+  const btn = $("testBtn"); btn.disabled = true;
+  $("output").textContent = "…";
+  $("found").innerHTML = "";
+  $("mapWrap").hidden = true;
+  try{
+    const r = await (await fetch("/api/redact", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({text: $("input").value})
+    })).json();
+    // Highlight each replacement the redactor wrote back.
+    let html = esc(r.text);
+    [...new Set((r.entities||[]).map(e=>e.replacement).filter(Boolean))]
+      .sort((a,b)=>b.length-a.length)
+      .forEach(rep=>{ const t = esc(rep); html = html.split(t).join(`<mark>${t}</mark>`); });
+    $("output").innerHTML = html || "—";
+    const chips = (r.entities||[]).map(e=>`<span class="chip">${e.entity_type} · ${e.score}</span>`);
+    chips.push(`<span class="chip ${r.redacted?"ok":""}">${r.entities.length} found · ${r.elapsed_ms} ms</span>`);
+    $("found").innerHTML = chips.join("");
+    const map = r.mapping || {};
+    const keys = Object.keys(map);
+    if(keys.length){
+      $("mapRows").innerHTML = keys.map(k=>`<tr><td>${esc(k)}</td><td>${esc(map[k])}</td></tr>`).join("");
+      $("mapWrap").hidden = false;
+    }
+  }catch(err){ $("output").textContent = "Request failed: " + err; }
+  btn.disabled = false;
+});
+
+loadStatus(); loadPolicy(); setInterval(loadStatus, 20000);
+</script>
+</body>
+</html>

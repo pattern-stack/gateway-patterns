@@ -1,0 +1,7 @@
+.env
+pgdata/
+wrapper-data/
+bifrost/data/
+__pycache__/
+*.pyc
+node_modules/

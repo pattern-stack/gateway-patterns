@@ -1,0 +1,262 @@
+{
+  "enabled": true,
+  "language": "en",
+  "default_operator": {
+    "type": "replace",
+    "new_value": "<REDACTED>",
+    "masking_char": null,
+    "chars_to_mask": null,
+    "from_end": null,
+    "hash_type": null,
+    "key": null
+  },
+  "entities": {
+    "CREDIT_CARD": {
+      "enabled": true,
+      "threshold": 0.5,
+      "operator": {
+        "type": "replace",
+        "new_value": "<CREDIT_CARD>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    },
+    "CRYPTO": {
+      "enabled": true,
+      "threshold": 0.5,
+      "operator": {
+        "type": "replace",
+        "new_value": "<CRYPTO_WALLET>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    },
+    "DATE_TIME": {
+      "enabled": false,
+      "threshold": 0.7,
+      "operator": {
+        "type": "replace",
+        "new_value": "<DATE>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    },
+    "EMAIL_ADDRESS": {
+      "enabled": true,
+      "threshold": 0.5,
+      "operator": {
+        "type": "replace",
+        "new_value": "<EMAIL>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    },
+    "IBAN_CODE": {
+      "enabled": true,
+      "threshold": 0.5,
+      "operator": {
+        "type": "replace",
+        "new_value": "<IBAN>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    },
+    "IP_ADDRESS": {
+      "enabled": true,
+      "threshold": 0.5,
+      "operator": {
+        "type": "replace",
+        "new_value": "<IP>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    },
+    "LOCATION": {
+      "enabled": false,
+      "threshold": 0.7,
+      "operator": {
+        "type": "replace",
+        "new_value": "<LOCATION>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    },
+    "MAC_ADDRESS": {
+      "enabled": true,
+      "threshold": 0.5,
+      "operator": {
+        "type": "replace",
+        "new_value": "<MAC>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    },
+    "MEDICAL_LICENSE": {
+      "enabled": true,
+      "threshold": 0.5,
+      "operator": {
+        "type": "replace",
+        "new_value": "<MEDICAL_LICENSE>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    },
+    "NRP": {
+      "enabled": false,
+      "threshold": 0.7,
+      "operator": {
+        "type": "replace",
+        "new_value": "<NRP>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    },
+    "PERSON": {
+      "enabled": true,
+      "threshold": 0.5,
+      "operator": {
+        "type": "replace",
+        "new_value": "<PERSON>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    },
+    "PHONE_NUMBER": {
+      "enabled": true,
+      "threshold": 0.4,
+      "operator": {
+        "type": "replace",
+        "new_value": "<PHONE>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    },
+    "UK_NHS": {
+      "enabled": true,
+      "threshold": 0.5,
+      "operator": {
+        "type": "replace",
+        "new_value": "<NHS_NUMBER>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    },
+    "URL": {
+      "enabled": false,
+      "threshold": 0.7,
+      "operator": {
+        "type": "replace",
+        "new_value": "<URL>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    },
+    "US_BANK_NUMBER": {
+      "enabled": true,
+      "threshold": 0.5,
+      "operator": {
+        "type": "replace",
+        "new_value": "<BANK_ACCOUNT>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    },
+    "US_DRIVER_LICENSE": {
+      "enabled": true,
+      "threshold": 0.4,
+      "operator": {
+        "type": "replace",
+        "new_value": "<DRIVER_LICENSE>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    },
+    "US_ITIN": {
+      "enabled": true,
+      "threshold": 0.4,
+      "operator": {
+        "type": "replace",
+        "new_value": "<ITIN>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    },
+    "US_PASSPORT": {
+      "enabled": true,
+      "threshold": 0.5,
+      "operator": {
+        "type": "replace",
+        "new_value": "<PASSPORT>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    },
+    "US_SSN": {
+      "enabled": true,
+      "threshold": 0.5,
+      "operator": {
+        "type": "replace",
+        "new_value": "<SSN>",
+        "masking_char": null,
+        "chars_to_mask": null,
+        "from_end": null,
+        "hash_type": null,
+        "key": null
+      }
+    }
+  }
+}
