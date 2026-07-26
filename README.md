@@ -106,8 +106,9 @@ wants a warm baseline and never scales to zero.
 
 ## Known gaps
 
-- Streaming responses rehydrate through a rolling buffer; input redaction is
-  unaffected, but very long tokens near a chunk boundary are untested.
+- Streaming rehydration parses SSE events and reassembles content deltas,
+  because a placeholder arrives fragmented across separate events. Non-content
+  deltas are flushed in order. Reasoning traces are passed through untouched.
 - `/v1/responses` and `/v1/embeddings` are **refused**, not forwarded. A
   redaction gateway with a bypass is worse than none. Add explicit handling
   before enabling them.
@@ -121,19 +122,23 @@ wants a warm baseline and never scales to zero.
 ## Layout
 
 ```
-docker-compose.yml       five services, local-db profile
-.env.example             ports, database, worker count
-policy.example.json      19 entities with thresholds and operators
-bifrost/                 derived image (adds git) + store config
-wrapper/
-  app.py                 policy store, redaction pipeline, OpenAI front door
-  resolve.py             name parsing, metaphone, nickname tables, entity keys
-  test_resolve.py        21-case corpus — merges and must-not-merges
-  static/index.html      control UI
+docker-compose.yml           five services, local-db profile
+.env.example                 ports, database, worker count
+policy.example.json          19 entities with thresholds and operators
+bifrost/                     derived image (adds git) + store config
+packages/core/               @gateway-patterns/core — no web, no database
+  src/resolve.ts             name parsing, metaphone, nicknames, entity keys
+  src/redactor.ts            grouping, propagation, splicing
+  src/rehydrate.ts           JSON-walking and SSE-aware restoration
+  test/resolve.test.ts       34 cases — merges and must-not-merges
+packages/service/            @gateway-patterns/service — transport only
+  src/server.ts              routes: redaction API, /v1 front door, console
+  static/                    policy UI and console
 ```
 
-`resolve.py` is deliberately free of web and database imports. It is the part
-worth keeping, and it should stay portable.
+The core carries no web or database imports on purpose. That is what lets the
+same logic run as this HTTP service *or* be imported in-process by a TypeScript
+agent framework, rather than reached over the network.
 
 ## Licence
 
