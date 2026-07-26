@@ -783,9 +783,248 @@ async def openai_passthrough(path: str, request: Request):
                     media_type=resp.headers.get("content-type"))
 
 
+# ------------------------------------------------------------------- console
+#
+# The console is a read-only landing page for the whole stack. Every probe runs
+# here rather than in the browser: the other services sit on sibling ports and
+# send no CORS headers, so a page fetching them directly would see opaque
+# failures it could not distinguish from an outage. One same-origin call also
+# keeps the page honest about what "up" means — the answer is whatever this
+# process could actually reach.
+#
+# Additive only: nothing below is consulted by the redaction path.
+
+CONSOLE_PROBE_TIMEOUT = 4.0
+POSTGRES_HOST = os.environ.get("POSTGRES_HOST", "localhost")
+POSTGRES_PORT = int(os.environ.get("POSTGRES_PORT", "5432"))
+
+
+def _service(**kw) -> dict:
+    """A console row. ui_path present ⇒ the page renders a link to it."""
+    base = {
+        "id": "", "name": "", "blurb": "",
+        "port": None, "scheme": "http",
+        "ui_port": None, "ui_path": None, "ui_label": None,
+        "status": "unknown", "latency_ms": None, "error": None, "meta": [],
+    }
+    base.update(kw)
+    return base
+
+
+def _fact(label: str, value, tone: str = "") -> dict:
+    return {"label": label, "value": str(value), "tone": tone}
+
+
+async def _timed_get(url: str):
+    """Returns (response|None, elapsed_ms, error|None). Never raises."""
+    started = time.perf_counter()
+    try:
+        r = await client.get(url, timeout=CONSOLE_PROBE_TIMEOUT)
+        return r, round((time.perf_counter() - started) * 1000, 1), None
+    except Exception as exc:
+        detail = str(exc) or exc.__class__.__name__
+        return None, round((time.perf_counter() - started) * 1000, 1), f"{exc.__class__.__name__}: {detail}"
+
+
+def _json_or_none(resp):
+    try:
+        return resp.json()
+    except Exception:
+        return None
+
+
+async def _probe_gateway() -> dict:
+    svc = _service(
+        id="bifrost", name="Bifrost gateway",
+        blurb="Provider routing, virtual keys, request logs.",
+        port=8080, ui_port=8080, ui_path="/", ui_label="Open gateway UI",
+    )
+    (cfg_r, cfg_ms, cfg_err), (ver_r, _vm, _ve), (prov_r, _pm, _pe) = await asyncio.gather(
+        _timed_get(f"{GATEWAY_URL}/api/config"),
+        _timed_get(f"{GATEWAY_URL}/api/version"),
+        _timed_get(f"{GATEWAY_URL}/api/providers"),
+    )
+    svc["latency_ms"] = cfg_ms
+    if cfg_r is None or cfg_r.status_code != 200:
+        svc["status"] = "down"
+        svc["error"] = cfg_err or f"/api/config returned HTTP {cfg_r.status_code}"
+        return svc
+
+    cfg = _json_or_none(cfg_r) or {}
+
+    version = "unknown"
+    if ver_r is not None and ver_r.status_code == 200:
+        payload = _json_or_none(ver_r)
+        if isinstance(payload, str):
+            version = payload
+        elif isinstance(payload, dict):
+            version = payload.get("version") or payload.get("Version") or "unknown"
+        else:
+            version = ver_r.text.strip().strip('"') or "unknown"
+
+    providers_note, providers_tone = "unreachable", "degraded"
+    if prov_r is not None and prov_r.status_code == 200:
+        payload = _json_or_none(prov_r) or {}
+        names = [p.get("name", "?") for p in payload.get("providers", []) if isinstance(p, dict)]
+        total = payload.get("total", len(names))
+        providers_note = f"{total}" + (f" · {', '.join(names[:4])}" if names else " configured")
+        providers_tone = "" if total else "degraded"
+
+    db_ok = bool(cfg.get("is_db_connected"))
+    logs_ok = bool(cfg.get("is_logs_connected"))
+    svc["meta"] = [
+        _fact("version", version),
+        _fact("providers", providers_note, providers_tone),
+        _fact("database", "connected" if db_ok else "disconnected", "ok" if db_ok else "down"),
+        _fact("logging", "connected" if logs_ok else "disconnected", "ok" if logs_ok else "degraded"),
+        _fact("cache", "connected" if cfg.get("is_cache_connected") else "not configured"),
+    ]
+    if cfg.get("restart_required", {}).get("required"):
+        svc["meta"].append(_fact("restart", "required", "degraded"))
+    # A gateway that cannot persist config or logs still serves traffic — that
+    # is degraded, not down, and the distinction matters when triaging.
+    svc["status"] = "ok" if (db_ok and logs_ok) else "degraded"
+    return svc
+
+
+async def _probe_wrapper() -> dict:
+    """Self-report. Reached by definition — the interest is in policy state."""
+    svc = _service(
+        id="wrapper", name="PII policy wrapper",
+        blurb="Redaction policy, playground and the redacting /v1 endpoint.",
+        port=8090, ui_path="/", ui_label="Open policy UI",
+    )
+    started = time.perf_counter()
+    try:
+        policy = await ensure_policy()
+    except Exception as exc:
+        svc["status"] = "degraded"
+        svc["error"] = f"policy unreadable: {exc.__class__.__name__}: {exc}"
+        return svc
+    active = sum(1 for r in policy.entities.values() if r.enabled)
+    svc["latency_ms"] = round((time.perf_counter() - started) * 1000, 1)
+    svc["meta"] = [
+        _fact("redaction", "enabled" if policy.enabled else "bypassed",
+              "ok" if policy.enabled else "degraded"),
+        _fact("entities active", f"{active} of {len(policy.entities)}"),
+        _fact("pseudonymise", "on" if policy.pseudonymize else "off"),
+        _fact("language", policy.language),
+    ]
+    # Bypassed redaction is a working service making a deliberate choice, but
+    # the console should never render that as a clean green light.
+    svc["status"] = "ok" if policy.enabled else "degraded"
+    return svc
+
+
+async def _probe_presidio(sid: str, name: str, blurb: str, url: str, port: int) -> dict:
+    svc = _service(id=sid, name=name, blurb=blurb, port=port)
+    resp, elapsed, err = await _timed_get(f"{url}/health")
+    svc["latency_ms"] = elapsed
+    if resp is None:
+        svc["status"] = "down"
+        svc["error"] = err
+        return svc
+    if resp.status_code != 200:
+        svc["status"] = "down"
+        svc["error"] = f"/health returned HTTP {resp.status_code}"
+        return svc
+    svc["status"] = "ok"
+    svc["meta"] = [_fact("health", (resp.text or "").strip()[:80] or "200 OK", "ok")]
+    return svc
+
+
+async def _probe_postgres(db_flag) -> dict:
+    svc = _service(
+        id="postgres", name="Postgres",
+        blurb="Bifrost config, request logs and governance state.",
+        port=POSTGRES_PORT, scheme="tcp",
+    )
+    started = time.perf_counter()
+    writer = None
+    try:
+        _reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(POSTGRES_HOST, POSTGRES_PORT),
+            timeout=CONSOLE_PROBE_TIMEOUT,
+        )
+        svc["status"] = "ok"
+    except Exception as exc:
+        detail = str(exc) or exc.__class__.__name__
+        svc["status"] = "down"
+        svc["error"] = f"{exc.__class__.__name__}: {detail}"
+    finally:
+        if writer is not None:
+            try:
+                writer.close()
+            except Exception:
+                pass
+    svc["latency_ms"] = round((time.perf_counter() - started) * 1000, 1)
+    # The TCP probe proves the port is listening, nothing more. Bifrost's own
+    # view of the connection is the only evidence here that auth and the
+    # database itself are healthy, so it is reported alongside.
+    svc["meta"] = [_fact("socket", "listening" if svc["status"] == "ok" else "refused",
+                         "ok" if svc["status"] == "ok" else "down")]
+    if db_flag is not None:
+        svc["meta"].append(_fact("gateway sees", "connected" if db_flag else "disconnected",
+                                 "ok" if db_flag else "down"))
+        if svc["status"] == "ok" and not db_flag:
+            svc["status"] = "degraded"
+    return svc
+
+
+@app.get("/api/console/status")
+async def api_console_status():
+    """Aggregated stack status. Degrades, never fails — the page depends on it."""
+    started = time.perf_counter()
+    gateway, wrapper, analyzer, anonymizer = await asyncio.gather(
+        _probe_gateway(),
+        _probe_wrapper(),
+        _probe_presidio("analyzer", "Presidio analyzer",
+                        "Detects entities in submitted text.", ANALYZER_URL, 5002),
+        _probe_presidio("anonymizer", "Presidio anonymizer",
+                        "Applies the operator for each detection.", ANONYMIZER_URL, 5001),
+        return_exceptions=True,
+    )
+
+    def unwrap(result, sid, name):
+        if isinstance(result, BaseException):
+            return _service(id=sid, name=name, status="down",
+                            error=f"probe failed: {result.__class__.__name__}: {result}")
+        return result
+
+    gateway = unwrap(gateway, "bifrost", "Bifrost gateway")
+    wrapper = unwrap(wrapper, "wrapper", "PII policy wrapper")
+    analyzer = unwrap(analyzer, "analyzer", "Presidio analyzer")
+    anonymizer = unwrap(anonymizer, "anonymizer", "Presidio anonymizer")
+
+    db_flag = None
+    for fact in gateway.get("meta", []):
+        if fact["label"] == "database":
+            db_flag = fact["value"] == "connected"
+    try:
+        postgres = await _probe_postgres(db_flag)
+    except Exception as exc:
+        postgres = _service(id="postgres", name="Postgres", status="down",
+                            error=f"probe failed: {exc.__class__.__name__}: {exc}")
+
+    services = [gateway, wrapper, analyzer, anonymizer, postgres]
+    states = {s["status"] for s in services}
+    overall = "down" if "down" in states else ("degraded" if "degraded" in states else "ok")
+    return {
+        "overall": overall,
+        "generated_at": time.time(),
+        "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
+        "services": services,
+    }
+
+
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 @app.get("/")
 async def index():
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/console")
+async def console():
+    return FileResponse(STATIC_DIR / "console.html")

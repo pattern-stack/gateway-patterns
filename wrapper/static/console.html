@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AI Gateway Console</title>
+<style>
+  :root {
+    --ground:#F6F8F9; --surface:#FFF; --sunk:#EDF1F3; --line:#D6DEE3; --line-soft:#E6ECEF;
+    --ink:#101820; --ink-mid:#43535F; --ink-soft:#6B7C88;
+    --accent:#0B6F78; --accent-soft:#E0F0F1;
+    --ok:#17724A; --ok-soft:#DFF0E7; --warn:#96590C; --warn-soft:#F8ECD8;
+    --bad:#A32B2B; --bad-soft:#F7E3E1;
+    --off:#8A98A3;
+    --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+    --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{
+      --ground:#0C1116; --surface:#141B22; --sunk:#101821; --line:#27333D; --line-soft:#1D2731;
+      --ink:#E3EAEF; --ink-mid:#A3B2BD; --ink-soft:#7C8B97;
+      --accent:#3FBAC4; --accent-soft:#10333A;
+      --ok:#57C48D; --ok-soft:#102C21; --warn:#E0A64F; --warn-soft:#2E2312;
+      --bad:#E4837C; --bad-soft:#33191A;
+      --off:#5A6874;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--ground);color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:76rem;margin:0 auto;padding:2rem 1.5rem 4rem;display:flex;flex-direction:column;gap:2rem}
+  h1{font-size:1.5rem;letter-spacing:-.02em;margin:0;font-weight:640}
+  h2{font-size:1rem;letter-spacing:-.01em;margin:0;font-weight:640}
+  .eyebrow{font-family:var(--mono);font-size:.68rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-soft);margin:0}
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  .card-head{padding:1rem 1.25rem;border-bottom:1px solid var(--line-soft);display:flex;align-items:flex-start;justify-content:space-between;gap:1rem}
+  .card-body{padding:1rem 1.25rem 1.25rem}
+  header.top{display:flex;align-items:flex-start;justify-content:space-between;gap:1.5rem;flex-wrap:wrap;padding-bottom:1.25rem;border-bottom:1px solid var(--line)}
+  header.top>div:first-child{max-width:42rem}
+  .status{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+  .chip{font-family:var(--mono);font-size:.7rem;letter-spacing:.05em;padding:.28rem .55rem;border-radius:5px;border:1px solid var(--line);color:var(--ink-mid);background:var(--surface);white-space:nowrap}
+  .chip.ok{color:var(--ok);background:var(--ok-soft);border-color:transparent}
+  .chip.degraded{color:var(--warn);background:var(--warn-soft);border-color:transparent}
+  .chip.bad{color:var(--bad);background:var(--bad-soft);border-color:transparent}
+  .chip.dot::before{content:"";display:inline-block;width:.45rem;height:.45rem;border-radius:50%;background:currentColor;margin-right:.4rem;vertical-align:middle}
+  button,.btn{font:inherit;font-size:.875rem;cursor:pointer;border-radius:7px;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:.5rem .9rem;text-decoration:none;display:inline-block;white-space:nowrap}
+  button:hover,.btn:hover{border-color:var(--accent)}
+  button.primary,.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:560}
+  @media (prefers-color-scheme:dark){button.primary,.btn.primary{color:#06181B}}
+  button.primary:hover,.btn.primary:hover{filter:brightness(1.08)}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  button:focus-visible,.btn:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .hint{font-size:.8rem;color:var(--ink-soft);margin:.35rem 0 0}
+  .hint code{font-family:var(--mono);font-size:.92em;background:var(--sunk);border:1px solid var(--line-soft);border-radius:4px;padding:.05em .3em}
+  section.group{display:flex;flex-direction:column;gap:1rem}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(22rem,1fr));gap:1rem}
+  @media (max-width:52rem){.grid{grid-template-columns:1fr}}
+  /* Cards stretch to the tallest in the row; pin the address/link strip to the
+     bottom so those strips line up across the row instead of floating. */
+  .svc{display:flex;flex-direction:column}
+  .svc .card-body{flex:1;display:flex;flex-direction:column}
+  .svc .foot{margin-top:auto}
+  .svc .facts{margin-bottom:1rem}
+  .svc .card-head h2{line-height:1.3}
+  .facts{margin:0;display:grid;grid-template-columns:auto 1fr;gap:.3rem .9rem;align-items:baseline}
+  .facts dt{font-family:var(--mono);font-size:.66rem;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-soft);white-space:nowrap}
+  .facts dd{margin:0;font-family:var(--mono);font-size:.78rem;color:var(--ink-mid);font-variant-numeric:tabular-nums;word-break:break-word}
+  .facts dd.ok{color:var(--ok)}
+  .facts dd.degraded{color:var(--warn)}
+  .facts dd.bad{color:var(--bad)}
+  .err{margin-top:.85rem;background:var(--bad-soft);color:var(--bad);border-radius:6px;padding:.5rem .65rem;font-family:var(--mono);font-size:.74rem;line-height:1.5;word-break:break-word}
+  .foot{margin-top:1rem;padding-top:.85rem;border-top:1px solid var(--line-soft);display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap}
+  .addr{font-family:var(--mono);font-size:.74rem;color:var(--ink-soft);background:var(--sunk);border:1px solid var(--line-soft);border-radius:5px;padding:.25rem .45rem;word-break:break-all}
+  .skeleton{color:var(--ink-soft);font-family:var(--mono);font-size:.8rem}
+  footer.bottom{border-top:1px solid var(--line);padding-top:1rem;display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <div>
+      <p class="eyebrow">CT 504 · ai-gateway</p>
+      <h1>AI Gateway Console</h1>
+      <p class="hint">One entry point for the gateway, the redaction policy and the services behind them. Status is aggregated server-side and refreshed every 15&nbsp;seconds.</p>
+    </div>
+    <div class="status" id="topStatus"><span class="chip">checking…</span></div>
+  </header>
+
+  <section class="group">
+    <div>
+      <p class="eyebrow">Interfaces</p>
+      <p class="hint">Services with their own console. Links follow the host you reached this page on.</p>
+    </div>
+    <div class="grid" id="uiGrid"><p class="skeleton">loading…</p></div>
+  </section>
+
+  <section class="group">
+    <div>
+      <p class="eyebrow">Supporting services</p>
+      <p class="hint">API and data tier — no interface of their own, status only.</p>
+    </div>
+    <div class="grid" id="apiGrid"><p class="skeleton">loading…</p></div>
+  </section>
+
+  <footer class="bottom">
+    <p class="hint" id="stamp">—</p>
+    <p class="hint">Aggregated by <code>GET /api/console/status</code></p>
+  </footer>
+
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const REFRESH_MS = 15000;
+const TONES = {ok:"ok", degraded:"degraded", down:"bad", unknown:""};
+
+let lastData = null, lastOk = 0, fetching = false;
+
+function esc(s){ return String(s).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+
+/* Every link is derived from the host in the address bar, so the page works
+   the same over the LXC IP, a Tailscale name or any reverse proxy in front. */
+function baseFor(svc){
+  return svc.ui_port ? `${location.protocol}//${location.hostname}:${svc.ui_port}` : location.origin;
+}
+function uiHref(svc){
+  return svc.ui_port ? baseFor(svc) + (svc.ui_path || "/") : (svc.ui_path || "/");
+}
+function addrFor(svc){
+  if(!svc.port) return "";
+  if(svc.scheme === "tcp") return `${location.hostname}:${svc.port}`;
+  return `${location.protocol}//${location.hostname}:${svc.port}`;
+}
+
+function factRows(svc){
+  const rows = (svc.meta || []).map(m =>
+    `<dt>${esc(m.label)}</dt><dd class="${TONES[m.tone] || ""}">${esc(m.value)}</dd>`);
+  if(svc.latency_ms !== null && svc.latency_ms !== undefined)
+    rows.push(`<dt>probe</dt><dd>${esc(svc.latency_ms)} ms</dd>`);
+  return rows.length ? `<dl class="facts">${rows.join("")}</dl>` : "";
+}
+
+function card(svc){
+  const tone = TONES[svc.status] || "";
+  const link = svc.ui_path
+    ? `<a class="btn primary" href="${esc(uiHref(svc))}">${esc(svc.ui_label || "Open")} &rarr;</a>`
+    : "";
+  const addr = addrFor(svc);
+  const foot = (addr || link)
+    ? `<div class="foot">${addr ? `<code class="addr">${esc(addr)}</code>` : "<span></span>"}${link}</div>`
+    : "";
+  return `<article class="card svc">
+    <div class="card-head">
+      <div>
+        <h2>${esc(svc.name)}</h2>
+        <p class="hint">${esc(svc.blurb || "")}</p>
+      </div>
+      <span class="chip dot ${tone}">${esc(svc.status)}</span>
+    </div>
+    <div class="card-body">
+      ${factRows(svc)}
+      ${svc.error ? `<div class="err">${esc(svc.error)}</div>` : ""}
+      ${foot}
+    </div>
+  </article>`;
+}
+
+function renderTop(data, stale){
+  const counts = data.services.reduce((a,s)=>{ a[s.status]=(a[s.status]||0)+1; return a; }, {});
+  const bits = [`<span class="chip dot ${TONES[data.overall] || ""}">${esc(data.overall)}</span>`];
+  bits.push(`<span class="chip">${counts.ok || 0}/${data.services.length} healthy</span>`);
+  if(stale) bits.push(`<span class="chip bad dot">status API unreachable</span>`);
+  bits.push(`<button id="refresh">Refresh</button>`);
+  $("topStatus").innerHTML = bits.join("");
+  $("refresh").addEventListener("click", load);
+}
+
+function render(data, stale){
+  lastData = data;
+  const withUi = data.services.filter(s => s.ui_path);
+  const noUi = data.services.filter(s => !s.ui_path);
+  $("uiGrid").innerHTML = withUi.map(card).join("") || `<p class="skeleton">none</p>`;
+  $("apiGrid").innerHTML = noUi.map(card).join("") || `<p class="skeleton">none</p>`;
+  renderTop(data, stale);
+  stamp();
+}
+
+function stamp(){
+  if(!lastOk){ $("stamp").textContent = "—"; return; }
+  const secs = Math.round((Date.now() - lastOk) / 1000);
+  $("stamp").textContent = secs < 5 ? "Updated just now" : `Updated ${secs}s ago`;
+}
+
+async function load(){
+  if(fetching) return;
+  fetching = true;
+  try{
+    const res = await fetch("/api/console/status", {cache:"no-store"});
+    if(!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    lastOk = Date.now();
+    render(data, false);
+  }catch(err){
+    // Keep the last good picture on screen rather than blanking the console.
+    if(lastData) render(lastData, true);
+    else $("topStatus").innerHTML = `<span class="chip bad dot">status API unreachable</span>`;
+  }finally{
+    fetching = false;
+  }
+}
+
+load();
+setInterval(load, REFRESH_MS);
+setInterval(stamp, 1000);
+document.addEventListener("visibilitychange", ()=>{ if(!document.hidden) load(); });
+</script>
+</body>
+</html>
