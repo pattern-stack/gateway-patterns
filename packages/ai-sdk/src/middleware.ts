@@ -14,6 +14,12 @@ import {
   type Finding,
   type Policy,
 } from "@gateway-patterns/core";
+import type {
+  LanguageModelV4CallOptions,
+  LanguageModelV4GenerateResult,
+  LanguageModelV4Middleware,
+  LanguageModelV4StreamResult,
+} from "@ai-sdk/provider";
 import { promptTextSlots } from "./prompt.js";
 import { rehydrateContent, rehydrateStream } from "./stream.js";
 import { MemoryTokenStore, type TokenStore } from "./store.js";
@@ -44,12 +50,9 @@ interface CallState {
   sessionId: string | null;
 }
 
-interface MinimalParams {
-  prompt?: unknown;
-  providerOptions?: Record<string, unknown>;
-}
+type Params = LanguageModelV4CallOptions;
 
-function readSessionId(params: MinimalParams): string | null {
+function readSessionId(params: Params): string | null {
   const ours = params.providerOptions?.[PROVIDER_OPTIONS_KEY] as
     | { sessionId?: unknown }
     | undefined;
@@ -60,7 +63,7 @@ function readSessionId(params: MinimalParams): string | null {
  * Our namespace must not reach the provider — `providerOptions` is forwarded
  * verbatim, and an unknown key is at best ignored and at worst rejected.
  */
-function stripOurOptions(params: MinimalParams): MinimalParams {
+function stripOurOptions(params: Params): Params {
   if (!params.providerOptions || !(PROVIDER_OPTIONS_KEY in params.providerOptions)) {
     return params;
   }
@@ -68,7 +71,7 @@ function stripOurOptions(params: MinimalParams): MinimalParams {
   return { ...params, providerOptions: rest };
 }
 
-export function createPiiMiddleware(options: PiiMiddlewareOptions = {}) {
+export function createPiiMiddleware(options: PiiMiddlewareOptions = {}): LanguageModelV4Middleware {
   const analyzer = options.analyzer ?? new PresidioAnalyzer(options.analyzerUrl);
   const store = options.store ?? new MemoryTokenStore();
   const shouldRehydrate = options.rehydrate ?? true;
@@ -91,7 +94,7 @@ export function createPiiMiddleware(options: PiiMiddlewareOptions = {}) {
   const middleware = {
     specificationVersion: "v4" as const,
 
-    async transformParams({ params }: { params: MinimalParams }) {
+    async transformParams({ params }: { params: Params }): Promise<Params> {
       const slots = promptTextSlots(params.prompt);
       const sessionId = readSessionId(params);
       if (!slots.length) return stripOurOptions(params);
@@ -132,33 +135,41 @@ export function createPiiMiddleware(options: PiiMiddlewareOptions = {}) {
       doGenerate,
       params,
     }: {
-      doGenerate: () => PromiseLike<{ content?: unknown }>;
-      params: MinimalParams;
-    }) {
+      doGenerate: () => PromiseLike<LanguageModelV4GenerateResult>;
+      params: Params;
+    }): Promise<LanguageModelV4GenerateResult> {
       const result = await doGenerate();
       if (!shouldRehydrate) return result;
       const mapping = await resolveMapping(params);
       if (!Object.keys(mapping).length) return result;
-      return { ...result, content: rehydrateContent(result.content, mapping) };
+      return {
+        ...result,
+        content: rehydrateContent(result.content, mapping) as typeof result.content,
+      };
     },
 
     async wrapStream({
       doStream,
       params,
     }: {
-      doStream: () => PromiseLike<{ stream: ReadableStream<unknown> }>;
-      params: MinimalParams;
-    }) {
+      doStream: () => PromiseLike<LanguageModelV4StreamResult>;
+      params: Params;
+    }): Promise<LanguageModelV4StreamResult> {
       const result = await doStream();
       if (!shouldRehydrate) return result;
       const mapping = await resolveMapping(params);
       if (!Object.keys(mapping).length) return result;
-      return { ...result, stream: result.stream.pipeThrough(rehydrateStream(mapping)) };
+      return {
+        ...result,
+        stream: result.stream.pipeThrough(
+          rehydrateStream(mapping),
+        ) as typeof result.stream,
+      };
     },
   };
 
   /** Prefer the map built this call; fall back to the session if we lost it. */
-  async function resolveMapping(params: MinimalParams): Promise<Record<string, string>> {
+  async function resolveMapping(params: Params): Promise<Record<string, string>> {
     const state = stateByParams.get(params as object);
     if (state) return state.mapping;
     const sessionId = readSessionId(params);
