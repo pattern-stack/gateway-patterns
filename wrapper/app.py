@@ -7,6 +7,8 @@ callers send text and get redacted text back with no per-caller configuration.
 """
 
 import asyncio
+import math
+from collections import deque
 import hashlib
 import json
 import os
@@ -575,12 +577,30 @@ async def api_put_policy(policy: Policy):
 @app.post("/api/redact")
 async def api_redact(req: RedactRequest):
     policy = await ensure_policy()
+    redactor = Redactor(policy)
     started = time.perf_counter()
     try:
-        result = await redact_text(req.text, policy)
+        # Phases are timed apart so the console can show where the cost is.
+        # Detection is a network hop into an NLP model; everything after is
+        # local string work, and the ratio between them is the useful signal.
+        findings = await redactor.analyze(req.text)
+        detected_at = time.perf_counter()
     except httpx.HTTPError as exc:
         raise HTTPException(502, f"presidio error: {exc}")
-    result["elapsed_ms"] = round((time.perf_counter() - started) * 1000, 1)
+
+    docs = [(req.text, findings)]
+    redactor.assign(docs)
+    result = redactor.splice(req.text, findings)
+    finished = time.perf_counter()
+
+    METRICS.record(
+        analyzer_ms=(detected_at - started) * 1000,
+        pipeline_ms=(finished - detected_at) * 1000,
+        entities=len(result["entities"]),
+    )
+    result["mapping"] = redactor.mapping
+    result["resolved"] = redactor.audit
+    result["elapsed_ms"] = round((finished - started) * 1000, 1)
     return result
 
 
@@ -602,9 +622,15 @@ async def api_redact_messages(req: MessagesRequest):
     except httpx.HTTPError as exc:
         raise HTTPException(502, f"presidio error: {exc}")
 
+    detected_at = time.perf_counter()
     docs = [(m.content or "", f) for m, f in zip(req.messages, per_message)]
     redactor.assign(docs)
     results = [redactor.splice(text, findings) for text, findings in docs]
+    METRICS.record(
+        analyzer_ms=(detected_at - started) * 1000,
+        pipeline_ms=(time.perf_counter() - detected_at) * 1000,
+        entities=sum(len(r["entities"]) for r in results),
+    )
     return {
         "messages": [
             {"role": m.role, "content": r["text"]} for m, r in zip(req.messages, results)
@@ -688,14 +714,18 @@ async def openai_chat_completions(request: Request):
 
     # Only the message content is rewritten. Every other field — model, tools,
     # temperature, response_format — is forwarded untouched.
+    guard_started = time.perf_counter()
     try:
         contents = [m.get("content") if isinstance(m.get("content"), str) else ""
                     for m in messages]
         found = await asyncio.gather(*(redactor.analyze(c) for c in contents))
+        detected_at = time.perf_counter()
         redactor.assign(list(zip(contents, found)))
         results = [redactor.splice(c, f) for c, f in zip(contents, found)]
     except httpx.HTTPError as exc:
         raise HTTPException(502, f"redaction unavailable: {exc}")
+    analyzer_ms = (detected_at - guard_started) * 1000
+    pipeline_ms = (time.perf_counter() - detected_at) * 1000
 
     outbound = dict(body)
     outbound["messages"] = [
@@ -730,8 +760,11 @@ async def openai_chat_completions(request: Request):
                      "Cache-Control": "no-cache"},
         )
 
+    upstream_started = time.perf_counter()
     resp = await client.post(f"{GATEWAY_URL}/v1/chat/completions",
                              json=outbound, headers=headers, timeout=300.0)
+    upstream_ms = (time.perf_counter() - upstream_started) * 1000
+    rehydrate_started = time.perf_counter()
     restored = 0
     payload = resp.text
     if mapping:
@@ -742,6 +775,15 @@ async def openai_chat_completions(request: Request):
             # Not JSON (an upstream error page, say) — fall back to text, covering
             # both wire forms since we can't tell how it was encoded.
             payload, restored = rehydrate(payload, escaped_mapping(mapping))
+
+    # Rehydration is part of what the guard costs, so it belongs in the same
+    # bucket as detection — recorded against the upstream call it wrapped.
+    METRICS.record(
+        analyzer_ms=analyzer_ms,
+        pipeline_ms=pipeline_ms + (time.perf_counter() - rehydrate_started) * 1000,
+        upstream_ms=upstream_ms,
+        entities=entity_count,
+    )
 
     return Response(
         content=payload,
@@ -783,9 +825,338 @@ async def openai_passthrough(path: str, request: Request):
                     media_type=resp.headers.get("content-type"))
 
 
+# ------------------------------------------------------------------- metrics
+
+class Metrics:
+    """A rolling window of what this layer costs.
+
+    Deliberately not persisted. The question it answers is "how is the guard
+    behaving right now", and for that a restart-clean slate is correct — a
+    durable series belongs in Prometheus or the audit table, not here.
+
+    Two numbers matter and they are different. `guard_ms` is the latency this
+    layer adds. `upstream_ms` is what the model call took anyway. Absolute
+    milliseconds sound alarming until you see them beside a three-second
+    completion, which is why the proxy path records both.
+    """
+
+    def __init__(self, size: int = 240):
+        self._samples: deque[dict] = deque(maxlen=size)
+
+    def record(self, *, analyzer_ms: float, pipeline_ms: float,
+               upstream_ms: float | None = None, entities: int = 0) -> None:
+        self._samples.append({
+            "analyzer_ms": round(analyzer_ms, 2),
+            "pipeline_ms": round(pipeline_ms, 2),
+            "guard_ms": round(analyzer_ms + pipeline_ms, 2),
+            "upstream_ms": round(upstream_ms, 2) if upstream_ms is not None else None,
+            "entities": entities,
+        })
+
+    @staticmethod
+    def _pct(values: list[float], q: float) -> float:
+        if not values:
+            return 0.0
+        ordered = sorted(values)
+        # Nearest-rank: no interpolation between samples we actually measured.
+        idx = min(len(ordered) - 1, max(0, math.ceil(q * len(ordered)) - 1))
+        return round(ordered[idx], 2)
+
+    def snapshot(self) -> dict:
+        samples = list(self._samples)
+        if not samples:
+            return {"count": 0, "series": [], "guard": {}, "split": {}, "overhead_pct": None}
+
+        guard = [s["guard_ms"] for s in samples]
+        analyzer = [s["analyzer_ms"] for s in samples]
+        pipeline = [s["pipeline_ms"] for s in samples]
+        proxied = [s for s in samples if s["upstream_ms"] is not None]
+
+        overhead_pct = None
+        if proxied:
+            # Share of wall-clock the guard is responsible for on a real
+            # completion — the number that actually answers "what does this cost".
+            total = sum(s["guard_ms"] + s["upstream_ms"] for s in proxied)
+            if total > 0:
+                # Kept at three decimals deliberately: against a multi-second
+                # completion the honest answer is a small fraction of a percent,
+                # and rounding it to 0.0 here would read as "not measured".
+                overhead_pct = round(sum(s["guard_ms"] for s in proxied) / total * 100, 3)
+
+        mean = lambda xs: round(sum(xs) / len(xs), 2) if xs else 0.0
+        return {
+            "count": len(samples),
+            "series": guard[-90:],
+            "guard": {
+                "p50": self._pct(guard, 0.50),
+                "p95": self._pct(guard, 0.95),
+                "max": round(max(guard), 2),
+            },
+            "split": {
+                "analyzer_ms": mean(analyzer),
+                "pipeline_ms": mean(pipeline),
+                # Detection is the cost. Our own resolution and splicing is noise
+                # beside it — worth showing so tuning effort goes to the right place.
+                "analyzer_share": round(mean(analyzer) / mean(guard) * 100) if mean(guard) else 0,
+            },
+            "upstream": {
+                "count": len(proxied),
+                "p50": self._pct([s["upstream_ms"] for s in proxied], 0.50),
+            },
+            "overhead_pct": overhead_pct,
+        }
+
+
+METRICS = Metrics()
+
+
+@app.get("/api/console/metrics")
+async def api_console_metrics():
+    return METRICS.snapshot()
+
+
+# ------------------------------------------------------------------- console
+#
+# The console is a read-only landing page for the whole stack. Every probe runs
+# here rather than in the browser: the other services sit on sibling ports and
+# send no CORS headers, so a page fetching them directly would see opaque
+# failures it could not distinguish from an outage. One same-origin call also
+# keeps the page honest about what "up" means — the answer is whatever this
+# process could actually reach.
+#
+# Additive only: nothing below is consulted by the redaction path.
+
+CONSOLE_PROBE_TIMEOUT = 4.0
+POSTGRES_HOST = os.environ.get("POSTGRES_HOST", "localhost")
+POSTGRES_PORT = int(os.environ.get("POSTGRES_PORT", "5432"))
+
+
+def _service(**kw) -> dict:
+    """A console row. ui_path present ⇒ the page renders a link to it."""
+    base = {
+        "id": "", "name": "", "blurb": "",
+        "port": None, "scheme": "http",
+        "ui_port": None, "ui_path": None, "ui_label": None,
+        "status": "unknown", "latency_ms": None, "error": None, "meta": [],
+    }
+    base.update(kw)
+    return base
+
+
+def _fact(label: str, value, tone: str = "") -> dict:
+    return {"label": label, "value": str(value), "tone": tone}
+
+
+async def _timed_get(url: str):
+    """Returns (response|None, elapsed_ms, error|None). Never raises."""
+    started = time.perf_counter()
+    try:
+        r = await client.get(url, timeout=CONSOLE_PROBE_TIMEOUT)
+        return r, round((time.perf_counter() - started) * 1000, 1), None
+    except Exception as exc:
+        detail = str(exc) or exc.__class__.__name__
+        return None, round((time.perf_counter() - started) * 1000, 1), f"{exc.__class__.__name__}: {detail}"
+
+
+def _json_or_none(resp):
+    try:
+        return resp.json()
+    except Exception:
+        return None
+
+
+async def _probe_gateway() -> dict:
+    svc = _service(
+        id="bifrost", name="Bifrost gateway",
+        blurb="Provider routing, virtual keys, request logs.",
+        port=8080, ui_port=8080, ui_path="/", ui_label="Open gateway UI",
+    )
+    (cfg_r, cfg_ms, cfg_err), (ver_r, _vm, _ve), (prov_r, _pm, _pe) = await asyncio.gather(
+        _timed_get(f"{GATEWAY_URL}/api/config"),
+        _timed_get(f"{GATEWAY_URL}/api/version"),
+        _timed_get(f"{GATEWAY_URL}/api/providers"),
+    )
+    svc["latency_ms"] = cfg_ms
+    if cfg_r is None or cfg_r.status_code != 200:
+        svc["status"] = "down"
+        svc["error"] = cfg_err or f"/api/config returned HTTP {cfg_r.status_code}"
+        return svc
+
+    cfg = _json_or_none(cfg_r) or {}
+
+    version = "unknown"
+    if ver_r is not None and ver_r.status_code == 200:
+        payload = _json_or_none(ver_r)
+        if isinstance(payload, str):
+            version = payload
+        elif isinstance(payload, dict):
+            version = payload.get("version") or payload.get("Version") or "unknown"
+        else:
+            version = ver_r.text.strip().strip('"') or "unknown"
+
+    providers_note, providers_tone = "unreachable", "degraded"
+    if prov_r is not None and prov_r.status_code == 200:
+        payload = _json_or_none(prov_r) or {}
+        names = [p.get("name", "?") for p in payload.get("providers", []) if isinstance(p, dict)]
+        total = payload.get("total", len(names))
+        providers_note = f"{total}" + (f" · {', '.join(names[:4])}" if names else " configured")
+        providers_tone = "" if total else "degraded"
+
+    db_ok = bool(cfg.get("is_db_connected"))
+    logs_ok = bool(cfg.get("is_logs_connected"))
+    svc["meta"] = [
+        _fact("version", version),
+        _fact("providers", providers_note, providers_tone),
+        _fact("database", "connected" if db_ok else "disconnected", "ok" if db_ok else "down"),
+        _fact("logging", "connected" if logs_ok else "disconnected", "ok" if logs_ok else "degraded"),
+        _fact("cache", "connected" if cfg.get("is_cache_connected") else "not configured"),
+    ]
+    if cfg.get("restart_required", {}).get("required"):
+        svc["meta"].append(_fact("restart", "required", "degraded"))
+    # A gateway that cannot persist config or logs still serves traffic — that
+    # is degraded, not down, and the distinction matters when triaging.
+    svc["status"] = "ok" if (db_ok and logs_ok) else "degraded"
+    return svc
+
+
+async def _probe_wrapper() -> dict:
+    """Self-report. Reached by definition — the interest is in policy state."""
+    svc = _service(
+        id="wrapper", name="PII policy wrapper",
+        blurb="Redaction policy, playground and the redacting /v1 endpoint.",
+        port=8090, ui_path="/", ui_label="Open policy UI",
+    )
+    started = time.perf_counter()
+    try:
+        policy = await ensure_policy()
+    except Exception as exc:
+        svc["status"] = "degraded"
+        svc["error"] = f"policy unreadable: {exc.__class__.__name__}: {exc}"
+        return svc
+    active = sum(1 for r in policy.entities.values() if r.enabled)
+    svc["latency_ms"] = round((time.perf_counter() - started) * 1000, 1)
+    svc["meta"] = [
+        _fact("redaction", "enabled" if policy.enabled else "bypassed",
+              "ok" if policy.enabled else "degraded"),
+        _fact("entities active", f"{active} of {len(policy.entities)}"),
+        _fact("pseudonymise", "on" if policy.pseudonymize else "off"),
+        _fact("language", policy.language),
+    ]
+    # Bypassed redaction is a working service making a deliberate choice, but
+    # the console should never render that as a clean green light.
+    svc["status"] = "ok" if policy.enabled else "degraded"
+    return svc
+
+
+async def _probe_presidio(sid: str, name: str, blurb: str, url: str, port: int) -> dict:
+    svc = _service(id=sid, name=name, blurb=blurb, port=port)
+    resp, elapsed, err = await _timed_get(f"{url}/health")
+    svc["latency_ms"] = elapsed
+    if resp is None:
+        svc["status"] = "down"
+        svc["error"] = err
+        return svc
+    if resp.status_code != 200:
+        svc["status"] = "down"
+        svc["error"] = f"/health returned HTTP {resp.status_code}"
+        return svc
+    svc["status"] = "ok"
+    svc["meta"] = [_fact("health", (resp.text or "").strip()[:80] or "200 OK", "ok")]
+    return svc
+
+
+async def _probe_postgres(db_flag) -> dict:
+    svc = _service(
+        id="postgres", name="Postgres",
+        blurb="Bifrost config, request logs and governance state.",
+        port=POSTGRES_PORT, scheme="tcp",
+    )
+    started = time.perf_counter()
+    writer = None
+    try:
+        _reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(POSTGRES_HOST, POSTGRES_PORT),
+            timeout=CONSOLE_PROBE_TIMEOUT,
+        )
+        svc["status"] = "ok"
+    except Exception as exc:
+        detail = str(exc) or exc.__class__.__name__
+        svc["status"] = "down"
+        svc["error"] = f"{exc.__class__.__name__}: {detail}"
+    finally:
+        if writer is not None:
+            try:
+                writer.close()
+            except Exception:
+                pass
+    svc["latency_ms"] = round((time.perf_counter() - started) * 1000, 1)
+    # The TCP probe proves the port is listening, nothing more. Bifrost's own
+    # view of the connection is the only evidence here that auth and the
+    # database itself are healthy, so it is reported alongside.
+    svc["meta"] = [_fact("socket", "listening" if svc["status"] == "ok" else "refused",
+                         "ok" if svc["status"] == "ok" else "down")]
+    if db_flag is not None:
+        svc["meta"].append(_fact("gateway sees", "connected" if db_flag else "disconnected",
+                                 "ok" if db_flag else "down"))
+        if svc["status"] == "ok" and not db_flag:
+            svc["status"] = "degraded"
+    return svc
+
+
+@app.get("/api/console/status")
+async def api_console_status():
+    """Aggregated stack status. Degrades, never fails — the page depends on it."""
+    started = time.perf_counter()
+    gateway, wrapper, analyzer, anonymizer = await asyncio.gather(
+        _probe_gateway(),
+        _probe_wrapper(),
+        _probe_presidio("analyzer", "Presidio analyzer",
+                        "Detects entities in submitted text.", ANALYZER_URL, 5002),
+        _probe_presidio("anonymizer", "Presidio anonymizer",
+                        "Applies the operator for each detection.", ANONYMIZER_URL, 5001),
+        return_exceptions=True,
+    )
+
+    def unwrap(result, sid, name):
+        if isinstance(result, BaseException):
+            return _service(id=sid, name=name, status="down",
+                            error=f"probe failed: {result.__class__.__name__}: {result}")
+        return result
+
+    gateway = unwrap(gateway, "bifrost", "Bifrost gateway")
+    wrapper = unwrap(wrapper, "wrapper", "PII policy wrapper")
+    analyzer = unwrap(analyzer, "analyzer", "Presidio analyzer")
+    anonymizer = unwrap(anonymizer, "anonymizer", "Presidio anonymizer")
+
+    db_flag = None
+    for fact in gateway.get("meta", []):
+        if fact["label"] == "database":
+            db_flag = fact["value"] == "connected"
+    try:
+        postgres = await _probe_postgres(db_flag)
+    except Exception as exc:
+        postgres = _service(id="postgres", name="Postgres", status="down",
+                            error=f"probe failed: {exc.__class__.__name__}: {exc}")
+
+    services = [gateway, wrapper, analyzer, anonymizer, postgres]
+    states = {s["status"] for s in services}
+    overall = "down" if "down" in states else ("degraded" if "degraded" in states else "ok")
+    return {
+        "overall": overall,
+        "generated_at": time.time(),
+        "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
+        "services": services,
+    }
+
+
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 @app.get("/")
 async def index():
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/console")
+async def console():
+    return FileResponse(STATIC_DIR / "console.html")
