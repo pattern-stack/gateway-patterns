@@ -32,6 +32,17 @@ Anything that reaches for `fetch`, a route, or a connection belongs in `packages
   `/sdlc:setup` regenerates it; `just` and `yq` must be installed or setup silently no-ops.
 - `.ai-docs/handoff.md` is written by `/sdlc:handoff` and read cold by `/sdlc:prime`.
 
+## Deploying
+
+**`just deploy` is the only way the box should be updated.** It refuses a dirty or unpushed
+tree, packages with `git archive HEAD` so only committed content ships, and stamps the
+deployed commit *after* a successful rebuild. `just deploy-status` reports drift and names
+the commits the box is missing.
+
+The deployment fell behind `main` three times before this existed — once leaving a security
+fix merged but not live. If you find yourself building on the box by hand, that is the
+failure recurring.
+
 ## Testing
 
 `packages/core` carries a 34-case corpus that is the real guard against regressions in
