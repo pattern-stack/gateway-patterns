@@ -16,8 +16,8 @@ strongest claim on any stretch of text wins: highest score first, longest span a
 
 ### 2. Resolve
 
-Presidio reports every *mention*. A transcript calls the same person "Holly MacNeish",
-"H. McNeish", "Holly Macneish" and "Holly" — four mentions, one contact. Grouping them is
+Presidio reports every *mention*. A transcript calls the same person "Nadia MacLeod",
+"N. McLeod", "Nadia Macleod" and "Nadia" — four mentions, one contact. Grouping them is
 what stops downstream extraction producing four records.
 
 For people: metaphone on the surname, nickname and initial matching on the given name.
@@ -31,7 +31,7 @@ into one record is far harder to detect after the fact than missing a merge. Thr
   `Kowalski`/`Kowalska`, but those are usually two family members.
 - **Ambiguous diminutives are flagged.** `Chris` expands to Christopher *or* Christina; the
   merge happens but is tagged `nickname-ambiguous`.
-- **A bare given name attaches only when unambiguous.** Two Hollys in a thread means "Holly"
+- **A bare given name attaches only when unambiguous.** Two Nadias in a thread means "Nadia"
   stays its own entity rather than being folded into the wrong contact.
 
 Every merge reports the rule that caused it in `resolved[].merged_by`. When a merge looks
@@ -39,8 +39,8 @@ wrong, read that first — it names the exact rule that fired.
 
 ### 3. Propagate
 
-Presidio's NER tags `Douglas McFarlane` confidently and then drops a bare `Holly` in
-*"Thanks Holly."* — leaving a real name in the outbound text. This was found by testing, not
+Presidio's NER tags `Priya Raman` confidently and then drops a bare `Nadia` in
+*"Thanks Nadia."* — leaving a real name in the outbound text. This was found by testing, not
 by reading docs.
 
 Once a name is known to belong to someone in the document, remaining occurrences are safe to

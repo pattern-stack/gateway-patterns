@@ -2,10 +2,10 @@
 
 A self-hosted AI gateway with PII redaction that no application has to implement.
 
-Apps point their OpenAI client at this instead of the gateway. Personal data is
-detected and replaced with stable tokens before the request leaves the building;
-the model and the gateway's own logs only ever see tokens; real values are put
-back in the response before the caller sees it.
+Apps point their OpenAI client at the wrapper rather than at the provider.
+Personal data is detected and replaced with stable tokens before the request
+leaves the building; the model and the gateway's own logs only ever see tokens;
+real values are put back in the response before the caller sees it.
 
 ```
 app ──▶ wrapper :8090 ──▶ bifrost :8080 ──▶ provider
@@ -25,15 +25,15 @@ layer that makes them useful together.
 become `<PERSON_1>` and `<PERSON_2>`, so the model can still tell who owns which
 phone number.
 
-**Resolves name variants.** `Holly MacNeish`, `H. McNeish`, `Holly Macneish` and
-a bare `Holly` all resolve to one token — one contact downstream, not four.
+**Resolves name variants.** `Nadia MacLeod`, `N. McLeod`, `Nadia Macleod` and
+a bare `Nadia` all resolve to one token — one contact downstream, not four.
 Metaphone on surnames, nickname and initial matching on given names, with
 guards against over-merging: Slavic gendered surnames (`Petrov`/`Petrova`) never
 merge, ambiguous diminutives (`Chris` → Christopher *or* Christina) are flagged,
 and a bare first name only attaches when exactly one full name claims it.
 
-**Catches what the NER misses.** Presidio reliably tags `Douglas McFarlane` but
-drops a bare `Holly` in *"Thanks Holly."* — leaking a real name. Once a name is
+**Catches what the NER misses.** Presidio reliably tags `Priya Raman` but
+drops a bare `Nadia` in *"Thanks Nadia."* — leaking a real name. Once a name is
 known to belong to someone in the document, remaining mentions are found by
 propagation, guarded so that *"the bill"* and *"mark the invoice"* stay untouched.
 
@@ -56,10 +56,21 @@ Then:
 
 ```bash
 curl -X POST localhost:8090/api/redact -H 'Content-Type: application/json' \
-  -d '{"text":"Holly MacNeish, 416-555-0142, holly@acme.com"}'
+  -d '{"text":"Nadia MacLeod, 416-555-0142, nadia@example.com"}'
 ```
 
 ## Using it
+
+Two integration paths, sharing one core.
+
+**As a proxy**, below — anything that speaks OpenAI, in any language, with no
+application changes.
+
+**As [AI SDK middleware](packages/ai-sdk/README.md)** — one wrapped model covers
+every provider the framework has, with no network hop, and it reaches a place a
+proxy structurally cannot: tool-call arguments before dispatch.
+
+### As a proxy
 
 Point any OpenAI-compatible client at the wrapper:
 
@@ -106,6 +117,11 @@ wants a warm baseline and never scales to zero.
 
 ## Known gaps
 
+- **The wrapper has no inbound authentication.** Anyone who can reach `:8090`
+  can call `PUT /api/policy` and switch redaction off, or use the `/v1` front
+  door. The gateway behind it *is* authenticated — the wrapper holds admin
+  credentials and the only virtual key — so the exposure is the front door, not
+  the provider. Do not put this on an untrusted network as it stands.
 - Streaming rehydration parses SSE events and reassembles content deltas,
   because a placeholder arrives fragmented across separate events. Non-content
   deltas are flushed in order. Reasoning traces are passed through untouched.
@@ -123,9 +139,10 @@ wants a warm baseline and never scales to zero.
 
 ```
 docker-compose.yml           five services, local-db profile
-.env.example                 ports, database, worker count
+.env.example                 ports, database, workers, gateway credentials
 policy.example.json          19 entities with thresholds and operators
 bifrost/                     derived image (adds git) + store config
+docs/                        decisions and the pipeline guide (mkdocs)
 packages/core/               @gateway-patterns/core — no web, no database
   src/resolve.ts             name parsing, metaphone, nicknames, entity keys
   src/redactor.ts            grouping, propagation, splicing
@@ -134,6 +151,7 @@ packages/core/               @gateway-patterns/core — no web, no database
 packages/service/            @gateway-patterns/service — transport only
   src/server.ts              routes: redaction API, /v1 front door, console
   static/                    policy UI and console
+packages/ai-sdk/             @gateway-patterns/ai-sdk — Vercel AI SDK middleware
 ```
 
 The core carries no web or database imports on purpose. That is what lets the

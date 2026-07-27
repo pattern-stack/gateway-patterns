@@ -1,61 +1,78 @@
-# Handoff — 2026-07-26
+# Handoff — 2026-07-27
 
-**Branch:** `main` — everything merged, nothing open, box in sync and stamped.
-**Last action:** Added `just deploy` after the deployment drifted from `main` three times.
-**Next action:** Enable auth on both services, add provider keys via `env.` references
-(see below), then author the cross-app admin skill + agent.
+**Branch:** `main` — the docs pass merged as PR #17; nothing open.
+**Last action:** Shipped `announce` (tell the model redaction happened), then a docs pass:
+illustrative names everywhere, the wrapper's auth exposure stated in the README's Known gaps,
+and a dated ADR-001 addendum. Then reviewed replacing work's Bedrock PII scrubber with core.
+**Next action:** Test **F1** in `.ai-docs/research/bedrock-migration.md` — whether
+`ApplyGuardrail` throttling is charged against the *content filter* quota, which would fix
+the incident without any migration. Then put auth on the wrapper at `:8090`.
 **Obstacles:**
-- **Neither service has authentication.** Bifrost `auth_config.is_enabled: false`; the
-  wrapper has none. Anyone reaching `:8090` can switch redaction off.
-- Zero providers configured, so the `/v1` proxy has nothing to forward to.
-- ADR-005 (stored map vs encrypted tokens) undecided — no longer blocking, since the
-  `TokenStore` seam let the middleware ship without it.
+- **The wrapper has no auth.** Bifrost is now closed on both admin and inference, so `:8090`
+  is the last open door — anyone on the LAN can switch redaction off there.
+- Gemini is configured but **out of credit**, so that provider is unverified end to end.
+- ADR-005 (stored map vs encrypted tokens) still undecided.
+- A second session was editing this working tree concurrently on 2026-07-27. Check
+  `git status` before assuming the tree is yours.
 
 ## Notes
 
-Stack runs in **LXC 504 `ai-gateway`** at `10.88.111.51`. `just deploy` is the only way it
-should be updated: it refuses a dirty or unpushed tree, packages with `git archive HEAD`,
-stamps the commit after a successful rebuild, and asserts behaviour — not just health —
-before declaring success. `just deploy-status` reports drift and names the missing commits.
+**The stack works end to end against a real model.** Real PII in, tokens to Claude, real
+values back, and Bifrost's own `logs` table contains zero rows with real PII.
 
-### Adding provider keys — verified, do it this way
+Access is now genuinely closed on the gateway. `enforce_auth_on_inference` is on, which
+requires a **virtual key** via `x-bf-vk` — admin credentials do not satisfy it. The wrapper
+holds the only key (`GATEWAY_VIRTUAL_KEY` in `/opt/ai-gateway/.env`), which is what makes
+"you cannot bypass redaction" true rather than merely intended. The key is scoped to cheap
+models only: Haiku, the OpenAI mini tier, Gemini Flash.
 
-Bifrost stores a pasted key **in Postgres in the clear**; confirmed by writing a probe key
-and reading it back verbatim from `config_keys`. An `env.` reference stores only the
-reference — zero rows contained the raw value.
+Provider keys are stored as `env.` **references** — zero literals in the database, verified.
 
-So: put the secret in `/opt/ai-gateway/.env` (already mode 600, gitignored), then register
-the key as a reference rather than a literal.
+### The surrogate finding, which is counter-intuitive
 
-```bash
-# in /opt/ai-gateway/.env
-ANTHROPIC_API_KEY=sk-ant-...
+Three-way test on `claude-haiku-4-5`, asked to greet a contact and state their number:
 
-# then, against the API
-POST /api/providers/anthropic/keys
-{"name":"primary","value":"env.ANTHROPIC_API_KEY","models":["*"],"weight":1.0}
-```
+| mode | result |
+| --- | --- |
+| tokens, no notice | **refuses** — "you've provided placeholders" |
+| tokens + notice | correct |
+| surrogate names, no notice | **silently wrong** — wrote "Hi Alan", rehydration missed |
 
-Restart bifrost after editing `.env` so the process sees the new variable. Keys are a
-**separate endpoint** — `POST /api/providers` silently ignores a `keys` array.
+Surrogate mode avoids the refusal but breaks the round trip: models abbreviate "Alan Turner"
+to "Alan", and exact-match rehydration then fails, so the user sees a *fabricated* name
+presented as real. Opaque tokens survive because there is nothing to shorten. Do not make
+surrogate the default while rehydration depends on exact matching.
 
-**Enable Bifrost admin auth before adding real keys.** The UI is currently open on the LAN.
+### Bedrock migration
 
-### Other things worth knowing
+`.ai-docs/research/bedrock-migration.md` holds the full analysis. The short version: core is
+ahead of Bedrock on breadth and already has thread-global numbering natively, but three
+questions block design (content filtering after the swap, fail open vs closed, and which of
+the 19 entities you actually want redacted) and one cheap test — F1 — may remove the urgency
+entirely. Shadow mode is the recommended de-risking step.
 
-- LXC 505 `pii-guard` is **stopped**, not destroyed — the pre-consolidation stack.
-- `just` and `yq` live in `~/.local/bin`; SDLC setup silently no-ops without them.
-- Decisions are in `docs/adrs/`. **ADR-005 is Draft on purpose.**
-- Operational detail and the non-obvious failure modes live in
-  `.claude/skills/gateway-stack/` — read that before debugging the stack.
+Verified gaps against the backend's contract: `rehydrateJson` does not rehydrate **record
+keys**, and Presidio's default set has **no PASSWORD recognizer** — one of the two things
+Bedrock masks today.
 
-### The pattern that kept biting
+### Docs review — outstanding
 
-Three bugs this session, none caught by the thing meant to catch it: the middleware did not
-satisfy `LanguageModelMiddleware` (its test was never typechecked); seeded names leaked (the
-stub analyzer detected a bare name real Presidio misses); SSE placeholders fragment across
-events. Green tests kept agreeing with broken code. `tsconfig.check.json`, the
-full-names-only test analyzer, and `just deploy-verify` are the structural answers.
+Landed: names, auth in Known gaps, ADR-001 addendum, `packages/ai-sdk` surfaced from the
+README. Still open:
 
-Remaining exposure: **nothing has been run against a real model.** Presidio is live, but
-`wrapGenerate`/`wrapStream` have only seen constructed results.
+- Provider-key procedure (`env.` references, separate endpoint, restart) lives only in this
+  file; it belongs in `docs/`.
+- `docs/index.md` points humans at `.claude/skills/` for operations.
+- ADR-005's warning box says it blocks the session registry; it shipped behind `TokenStore`.
+- The 5 ms p50 figures in the README and the guide carry no measurement method, and are about
+  to be quoted in a production decision.
+- `packages/service` has no tests, so `npm run test --workspaces` exits non-zero.
+
+### Housekeeping
+
+- `.claude/settings.local.json` is **tracked** and should not be — it is per-machine
+  permission grants. Gitignore and `git rm --cached` it.
+- A local `~/projects/gateway-patterns/.env` exists with a `PG_PASSWORD` that differs from
+  the container's. Copying that file to the box wholesale would lock the stack out of its
+  own database. Only the three provider keys and `GATEWAY_PASSWORD` were synced.
+- Deploy **only** via `just deploy`; `just deploy-status` reports drift.

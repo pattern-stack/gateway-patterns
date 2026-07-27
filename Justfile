@@ -96,10 +96,10 @@ deploy-verify:
 
     # Redaction itself, covering variant folding and propagation in one string.
     out=$(curl -sf -X POST "${base}/api/redact" -H 'Content-Type: application/json' \
-        -d '{"text":"Holly MacNeish, H. McNeish, and Thanks Holly."}' | jq -r .text)
+        -d '{"text":"Nadia MacLeod, N. McLeod, and Thanks Nadia."}' | jq -r .text)
     echo "  redaction  : ${out}"
     case "$out" in
-        *MacNeish*|*Holly*) echo "  ✗ a real name survived redaction"; exit 1 ;;
+        *MacLeod*|*McLeod*|*Nadia*) echo "  ✗ a real name survived redaction"; exit 1 ;;
     esac
     echo "  ✓ verified"
 

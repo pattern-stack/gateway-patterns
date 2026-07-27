@@ -64,3 +64,18 @@ revisiting this is cheap.
 
 `/v1/responses` and `/v1/embeddings` are refused with 501 rather than forwarded. A redaction
 gateway with a bypass is worse than none, because callers trust it.
+
+## Addendum — 2026-07-27
+
+The Consequences above say neither service has authentication. Half of that is no longer
+true, and the asymmetry matters, so it is recorded here rather than by editing the body.
+
+The **gateway** is now authenticated on both paths: the wrapper sends HTTP Basic admin
+credentials on its upstream hop, and sends a virtual key on `/v1` where Bifrost enforces
+auth on inference. Because the wrapper holds the only virtual key, bypassing redaction by
+calling the gateway directly stops being possible rather than merely discouraged — which is
+what makes the topology in this ADR load-bearing rather than advisory.
+
+The **wrapper** still has none. It is the front door this ADR created, so it is also the
+thing that now carries the whole exposure: `PUT /api/policy` can switch redaction off, and
+`/v1` will forward for anyone who can reach the port. That remains open work.

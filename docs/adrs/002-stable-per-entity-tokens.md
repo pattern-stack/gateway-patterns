@@ -20,8 +20,8 @@ their number is gone. A model asked to extract contacts from that cannot succeed
 response referring to `<PERSON>` cannot be resolved back to anyone.
 
 The problem compounds in the target workload — extracting CRM records from email
-transcripts, where the same person appears as "Holly MacNeish", "H. McNeish", "Holly
-Macneish", and a bare "Holly". Naive tokenisation produces four contacts from one.
+transcripts, where the same person appears as "Nadia MacLeod", "N. McLeod", "Nadia
+Macleod", and a bare "Nadia". Naive tokenisation produces four contacts from one.
 
 ## Decision
 
