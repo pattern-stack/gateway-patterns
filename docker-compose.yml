@@ -93,6 +93,8 @@ services:
       ANALYZER_URL: http://localhost:${ANALYZER_PORT}
       ANONYMIZER_URL: http://localhost:${ANONYMIZER_PORT}
       GATEWAY_URL: http://localhost:8080
+      GATEWAY_USER: ${GATEWAY_USER:-}
+      GATEWAY_PASSWORD: ${GATEWAY_PASSWORD:-}
       POSTGRES_HOST: ${PG_HOST}
       PG_PORT: ${PG_PORT}
       POLICY_PATH: /data/policy.json

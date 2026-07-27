@@ -19,7 +19,7 @@ import {
   type Finding,
   type Policy,
 } from "@gateway-patterns/core";
-import { config } from "./config.js";
+import { config, gatewayAuthHeader } from "./config.js";
 import { metrics } from "./metrics.js";
 import { ensurePolicy, invalidate, savePolicy } from "./policy.js";
 import { consoleStatus } from "./status.js";
@@ -233,7 +233,7 @@ app.post("/v1/chat/completions", async (c) => {
     // wire form never appears at the point of replacement.
     const upstream = await fetch(target, {
       method: "POST",
-      headers: { ...headers, "content-type": "application/json" },
+      headers: { ...headers, ...gatewayAuthHeader(), "content-type": "application/json" },
       body: JSON.stringify(outbound),
     });
     c.header("X-PII-Entities-Redacted", String(entityCount));
@@ -259,7 +259,7 @@ app.post("/v1/chat/completions", async (c) => {
   const upstreamStarted = performance.now();
   const upstream = await fetch(target, {
     method: "POST",
-    headers: { ...headers, "content-type": "application/json" },
+    headers: { ...headers, ...gatewayAuthHeader(), "content-type": "application/json" },
     body: JSON.stringify(outbound),
   });
   const upstreamMs = performance.now() - upstreamStarted;
@@ -321,7 +321,7 @@ app.all("/v1/*", async (c) => {
   }
   const res = await fetch(`${config.gatewayUrl}/v1/${path}${new URL(c.req.url).search}`, {
     method: c.req.method,
-    headers: forwardHeaders(c.req.raw),
+    headers: { ...forwardHeaders(c.req.raw), ...gatewayAuthHeader() },
     body: ["GET", "HEAD"].includes(c.req.method) ? undefined : await c.req.text(),
   });
   return new Response(await res.text(), {
