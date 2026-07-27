@@ -10,7 +10,7 @@
 
 import { connect } from "node:net";
 import type { Policy } from "@gateway-patterns/core";
-import { config } from "./config.js";
+import { config, gatewayAuthHeader } from "./config.js";
 
 export type Health = "ok" | "degraded" | "down";
 
@@ -37,14 +37,14 @@ async function timed<T>(fn: () => Promise<T>): Promise<[T | null, number, string
   }
 }
 
-async function getJson(url: string): Promise<unknown> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(config.probeTimeoutMs) });
+async function getJson(url: string, headers: Record<string, string> = {}): Promise<unknown> {
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(config.probeTimeoutMs) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
 
-async function getText(url: string): Promise<string> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(config.probeTimeoutMs) });
+async function getText(url: string, headers: Record<string, string> = {}): Promise<string> {
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(config.probeTimeoutMs) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.text();
 }
@@ -52,7 +52,8 @@ async function getText(url: string): Promise<string> {
 async function bifrost(): Promise<ServiceStatus> {
   // Bifrost has no /api/health — that path falls through to its SPA and returns
   // HTML with a 200, so it is useless as a signal. Parse /api/config instead.
-  const [cfg, ms, err] = await timed(() => getJson(`${config.gatewayUrl}/api/config`));
+  const auth = gatewayAuthHeader();
+  const [cfg, ms, err] = await timed(() => getJson(`${config.gatewayUrl}/api/config`, auth));
   const base: ServiceStatus = {
     name: "Bifrost gateway",
     blurb: "Provider routing, virtual keys, request logs.",
@@ -68,8 +69,8 @@ async function bifrost(): Promise<ServiceStatus> {
   if (!cfg || typeof cfg !== "object") return base;
 
   const c = cfg as Record<string, unknown>;
-  const [version] = await timed(() => getText(`${config.gatewayUrl}/api/version`));
-  const [providers] = await timed(() => getJson(`${config.gatewayUrl}/api/providers`));
+  const [version] = await timed(() => getText(`${config.gatewayUrl}/api/version`, auth));
+  const [providers] = await timed(() => getJson(`${config.gatewayUrl}/api/providers`, auth));
   const list = (providers as { providers?: { name: string }[] } | null)?.providers ?? [];
   const dbOk = c.is_db_connected === true;
   const logsOk = c.is_logs_connected === true;
