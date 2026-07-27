@@ -2,3 +2,112 @@ default:
     @just --list
 
 mod sdlc '.claude/sdlc.justfile'
+
+# Where the stack runs. Override for another host: `GATEWAY_CT=505 just deploy`.
+CT := env('GATEWAY_CT', '504')
+HOST := env('GATEWAY_HOST', '10.88.111.51')
+PORT := env('GATEWAY_PORT', '8090')
+REMOTE := '/opt/ai-gateway'
+STAMP := '/opt/ai-gateway/.deployed-commit'
+
+# ---------------------------------------------------------------- development
+
+# Typecheck and test everything.
+verify:
+    npm run typecheck
+    npm run test
+
+# Build all workspace packages.
+build:
+    npm run build
+
+# ------------------------------------------------------------------ deploying
+
+# Build, ship and restart the gateway service from the current commit.
+deploy: _deploy-guard verify
+    #!/usr/bin/env bash
+    set -euo pipefail
+    head=$(git rev-parse HEAD)
+    echo "→ packaging ${head:0:8}"
+    # git archive ships exactly what is committed — never working-tree cruft.
+    # The box drifted from main three times before this recipe existed.
+    git archive HEAD -o /tmp/gateway-deploy.tar.gz \
+        package.json package-lock.json docker-compose.yml packages
+    sudo pct exec {{CT}} -- mkdir -p /opt/stage
+    sudo pct push {{CT}} /tmp/gateway-deploy.tar.gz /opt/stage/gateway-deploy.tar.gz
+    sudo pct exec {{CT}} -- bash -c \
+        'cd {{REMOTE}} && rm -rf packages package.json package-lock.json && tar xzf /opt/stage/gateway-deploy.tar.gz'
+    echo "→ rebuilding"
+    sudo pct exec {{CT}} -- bash -c 'cd {{REMOTE}} && docker compose up -d --build wrapper 2>&1 | tail -2'
+    # Stamped only after the rebuild succeeds, so a failed deploy never claims
+    # to be the current commit.
+    sudo pct exec {{CT}} -- bash -c "echo ${head} > {{STAMP}}"
+    sleep 20
+    just deploy-verify
+
+# Is the running stack the commit we think it is?
+deploy-status:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    head=$(git rev-parse HEAD)
+    deployed=$(sudo pct exec {{CT}} -- cat {{STAMP}} 2>/dev/null || echo unknown)
+    echo "  local HEAD : ${head}"
+    echo "  deployed   : ${deployed}"
+    if [ "$deployed" = "unknown" ]; then
+        echo "  ⚠ no deploy stamp — the box predates 'just deploy'. Run it to establish one."
+        exit 1
+    fi
+    if [ "$deployed" != "$head" ]; then
+        echo "  ⚠ DRIFT — the box is not running this commit."
+        git log --oneline "${deployed}..${head}" 2>/dev/null | sed 's/^/      missing: /' || true
+        exit 1
+    fi
+    echo "  ✓ in sync"
+
+# Health plus a behavioural probe — a green container proves very little.
+deploy-verify:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    base="http://{{HOST}}:{{PORT}}"
+    echo "→ verifying ${base}"
+
+    overall=$(curl -sf "${base}/api/console/status" | jq -r .overall)
+    echo "  services   : ${overall}"
+    if [ "$overall" = "down" ]; then echo "  ✗ stack is down"; exit 1; fi
+
+    # The bypass guard must hold: routes we cannot redact must refuse, not forward.
+    code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "${base}/v1/embeddings" -d '{}')
+    echo "  bypass     : /v1/embeddings → ${code}"
+    if [ "$code" != "501" ]; then
+        echo "  ✗ expected 501 — a redaction gateway must not forward what it cannot redact"
+        exit 1
+    fi
+
+    # Redaction itself, covering variant folding and propagation in one string.
+    out=$(curl -sf -X POST "${base}/api/redact" -H 'Content-Type: application/json' \
+        -d '{"text":"Holly MacNeish, H. McNeish, and Thanks Holly."}' | jq -r .text)
+    echo "  redaction  : ${out}"
+    case "$out" in
+        *MacNeish*|*Holly*) echo "  ✗ a real name survived redaction"; exit 1 ;;
+    esac
+    echo "  ✓ verified"
+
+# Refuse to ship anything that cannot be reproduced from git.
+_deploy-guard:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -n "$(git status --porcelain)" ]; then
+        echo "✗ working tree is dirty — commit or stash first."
+        echo "  Deploying uncommitted work is how the box stops matching main."
+        git status --short | sed 's/^/    /'
+        exit 1
+    fi
+    branch=$(git rev-parse --abbrev-ref HEAD)
+    if ! git merge-base --is-ancestor HEAD "origin/${branch}" 2>/dev/null; then
+        echo "✗ HEAD is not pushed — nobody else could reproduce this deploy."
+        if [ "${GATEWAY_ALLOW_UNPUSHED:-}" != "1" ]; then
+            echo "  Push first, or set GATEWAY_ALLOW_UNPUSHED=1 to override."
+            exit 1
+        fi
+        echo "  (overridden by GATEWAY_ALLOW_UNPUSHED)"
+    fi
