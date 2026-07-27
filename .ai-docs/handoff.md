@@ -1,12 +1,12 @@
 # Handoff — 2026-07-27
 
-**Branch:** `docs/production-readiness-pass` — 2 commits ahead of `main`, unpushed, no PR yet.
+**Branch:** `main` — the docs pass merged as PR #17; nothing open.
 **Last action:** Shipped `announce` (tell the model redaction happened), then a docs pass:
 illustrative names everywhere, the wrapper's auth exposure stated in the README's Known gaps,
 and a dated ADR-001 addendum. Then reviewed replacing work's Bedrock PII scrubber with core.
-**Next action:** PR and merge this branch. Separately, for the migration: test **F1** in
-`.ai-docs/research/bedrock-migration.md` — whether `ApplyGuardrail` throttling is charged
-against the *content filter* quota, which would fix the incident without any migration.
+**Next action:** Test **F1** in `.ai-docs/research/bedrock-migration.md` — whether
+`ApplyGuardrail` throttling is charged against the *content filter* quota, which would fix
+the incident without any migration. Then put auth on the wrapper at `:8090`.
 **Obstacles:**
 - **The wrapper has no auth.** Bifrost is now closed on both admin and inference, so `:8090`
   is the last open door — anyone on the LAN can switch redaction off there.
