@@ -96,3 +96,47 @@ describe("seeded token continuity", () => {
     });
   });
 });
+
+/**
+ * The leak this guards against was invisible to the stub above, because that
+ * analyzer detects a bare "Holly" and real Presidio does not. Found only by
+ * running against the live service; keep it covered here.
+ */
+describe("seeded names the analyzer misses", () => {
+  // Detects full names only — the real NER behaviour.
+  const fullNamesOnly = stubAnalyzer({
+    PERSON: ["Holly MacNeish", "Doug McFarlane"],
+  });
+  const strictPolicy = defaultPolicy(["PERSON"]);
+
+  async function run(text: string, seed?: Record<string, string>) {
+    const r = new Redactor(strictPolicy, { seed });
+    const findings = await r.analyze(fullNamesOnly, text);
+    const docs = [{ text, findings }];
+    r.assign(docs);
+    return r.splice(text, docs[0]!.findings);
+  }
+
+  it("leaves a bare name alone when nothing in the session knows it", async () => {
+    // Not a leak: this name has never been established as a person.
+    expect((await run("Thanks Holly.")).text).toBe("Thanks Holly.");
+  });
+
+  it("redacts a bare name the session established on an earlier turn", async () => {
+    const out = await run("Thanks Holly.", { "<PERSON_1>": "Holly MacNeish" });
+    expect(out.text).toBe("Thanks <PERSON_1>.");
+  });
+
+  it("does not spend a token on a seeded name absent from this request", async () => {
+    const out = await run("Doug McFarlane only.", { "<PERSON_1>": "Holly MacNeish" });
+    // Doug is new, so he numbers above Holly rather than taking her token.
+    expect(out.text).toBe("<PERSON_2> only.");
+    expect(out.entities).toHaveLength(1);
+  });
+
+  it("still guards word-names carried in from a seed", async () => {
+    const seed = { "<PERSON_1>": "Bill Whitfield" };
+    const out = await run("Bill Whitfield sent the bill.", seed);
+    expect(out.text).toBe("<PERSON_1> sent the bill.");
+  });
+});
