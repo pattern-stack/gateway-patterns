@@ -37,6 +37,15 @@ export interface Policy {
   pseudonymize: boolean;
   default_operator: Operator;
   entities: Record<string, EntityRule>;
+  /**
+   * Tell the model that redaction happened.
+   *
+   * Off by default, because injecting into a caller's prompt is intrusive. But
+   * without it a model can correctly identify the tokens as placeholders and
+   * *refuse the task*, asking for the real values — observed on a live model,
+   * not hypothetical.
+   */
+  announce?: "off" | "system";
   /** Reserved: policy scoping by data owner. Unused until per-org lands. */
   org?: string | null;
 }
@@ -136,6 +145,36 @@ export const SURROGATE_PEOPLE = [
   "Tomas Alvarez", "Nadia Kovacs", "Bruno Feldman", "Clara Nwosu", "Hugo Marchetti",
 ];
 
+/**
+ * The notice, generated from the policy actually in force.
+ *
+ * Deriving it here rather than letting callers write their own is the point: a
+ * hand-written "expect <PERSON_N>" silently lies the moment someone switches an
+ * entity to surrogate mode, and the model then trusts the wrong thing.
+ */
+export function announcementFor(policy: Policy): string | null {
+  if (policy.announce !== "system" || !policy.enabled) return null;
+
+  const rules = Object.values(policy.entities ?? {}).filter((r) => r.enabled);
+  if (!rules.length) return null;
+  const surrogate = rules.some((r) => r.operator.type === "surrogate");
+
+  const shape = surrogate
+    ? "Some names in this conversation are substitutes for real ones."
+    : "Personal data in this conversation has been replaced with placeholder tokens such as <PERSON_1> and <EMAIL_1>.";
+
+  const stability = policy.pseudonymize
+    ? " The same token always refers to the same entity, and different tokens refer to different entities."
+    : "";
+
+  return (
+    `${shape}${stability} Treat them as opaque identifiers: copy them verbatim into your ` +
+    "output and never guess at or invent the underlying values. They are substituted back " +
+    "automatically before the user sees your reply, so a response containing them is correct " +
+    "and complete — do not ask for the real values."
+  );
+}
+
 export function placeholderLabel(entityType: string): string {
   return (PLACEHOLDERS[entityType] ?? `<${entityType}>`).replace(/^<|>$/g, "");
 }
@@ -163,6 +202,7 @@ export function defaultPolicy(supportedEntities: readonly string[]): Policy {
     pseudonymize: true,
     default_operator: { type: "replace", new_value: "<REDACTED>" },
     entities,
+    announce: "off",
     org: null,
   };
 }

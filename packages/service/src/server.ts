@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import { stream } from "hono/streaming";
 import {
+  announcementFor,
   escapedMapping,
   PresidioAnalyzer,
   Redactor,
@@ -217,11 +218,17 @@ app.post("/v1/chat/completions", async (c) => {
   const analyzerMs = detectedAt - guardStarted;
   const pipelineMs = performance.now() - detectedAt;
 
+  const rewritten = messages.map((m, i) =>
+    typeof m.content === "string" ? { ...m, content: results[i]!.text } : m,
+  );
+
+  // Prepend the notice only when something was actually redacted — a request
+  // with no personal data in it should not carry an explanation of tokens that
+  // are not there.
+  const notice = results.some((r) => r.redacted) ? announcementFor(policy) : null;
   const outbound = {
     ...body,
-    messages: messages.map((m, i) =>
-      typeof m.content === "string" ? { ...m, content: results[i]!.text } : m,
-    ),
+    messages: notice ? [{ role: "system", content: notice }, ...rewritten] : rewritten,
   };
   const mapping = redactor.mapping;
   const entityCount = results.reduce((a, r) => a + r.entities.length, 0);
