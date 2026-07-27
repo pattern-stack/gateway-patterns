@@ -9,6 +9,7 @@ HOST := env('GATEWAY_HOST', '10.88.111.51')
 PORT := env('GATEWAY_PORT', '8090')
 REMOTE := '/opt/ai-gateway'
 STAMP := '/opt/ai-gateway/.deployed-commit'
+TREE  := '/opt/ai-gateway/.deployed-tree'
 
 # ---------------------------------------------------------------- development
 
@@ -40,8 +41,11 @@ deploy: _deploy-guard verify
     echo "→ rebuilding"
     sudo pct exec {{CT}} -- bash -c 'cd {{REMOTE}} && docker compose up -d --build wrapper 2>&1 | tail -2'
     # Stamped only after the rebuild succeeds, so a failed deploy never claims
-    # to be the current commit.
+    # to be current. Two stamps: the commit for reporting, and a hash of what was
+    # actually shipped for the drift decision — otherwise a docs-only commit
+    # reports drift, and a check that cries wolf is one people learn to ignore.
     sudo pct exec {{CT}} -- bash -c "echo ${head} > {{STAMP}}"
+    sudo pct exec {{CT}} -- bash -c "echo $(just _shipped-hash) > {{TREE}}"
     sleep 20
     just deploy-verify
 
@@ -51,16 +55,23 @@ deploy-status:
     set -euo pipefail
     head=$(git rev-parse HEAD)
     deployed=$(sudo pct exec {{CT}} -- cat {{STAMP}} 2>/dev/null || echo unknown)
+    deployed_tree=$(sudo pct exec {{CT}} -- cat {{TREE}} 2>/dev/null || echo unknown)
+    local_tree=$(just _shipped-hash)
     echo "  local HEAD : ${head}"
     echo "  deployed   : ${deployed}"
-    if [ "$deployed" = "unknown" ]; then
+    if [ "$deployed" = "unknown" ] || [ "$deployed_tree" = "unknown" ]; then
         echo "  ⚠ no deploy stamp — the box predates 'just deploy'. Run it to establish one."
         exit 1
     fi
-    if [ "$deployed" != "$head" ]; then
-        echo "  ⚠ DRIFT — the box is not running this commit."
+    if [ "$deployed_tree" != "$local_tree" ]; then
+        echo "  ⚠ DRIFT — shipped files differ from this commit."
         git log --oneline "${deployed}..${head}" 2>/dev/null | sed 's/^/      missing: /' || true
         exit 1
+    fi
+    if [ "$deployed" != "$head" ]; then
+        # Commits landed, but none of them touched anything that ships.
+        echo "  ✓ in sync (deployed commit is older; shipped files identical)"
+        exit 0
     fi
     echo "  ✓ in sync"
 
@@ -111,3 +122,7 @@ _deploy-guard:
         fi
         echo "  (overridden by GATEWAY_ALLOW_UNPUSHED)"
     fi
+
+# Hash of exactly the paths `deploy` ships — the real drift signal.
+_shipped-hash:
+    @git ls-tree HEAD package.json package-lock.json docker-compose.yml packages | git hash-object --stdin
