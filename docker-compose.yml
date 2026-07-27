@@ -95,6 +95,7 @@ services:
       GATEWAY_URL: http://localhost:8080
       GATEWAY_USER: ${GATEWAY_USER:-}
       GATEWAY_PASSWORD: ${GATEWAY_PASSWORD:-}
+      GATEWAY_VIRTUAL_KEY: ${GATEWAY_VIRTUAL_KEY:-}
       POSTGRES_HOST: ${PG_HOST}
       PG_PORT: ${PG_PORT}
       POLICY_PATH: /data/policy.json

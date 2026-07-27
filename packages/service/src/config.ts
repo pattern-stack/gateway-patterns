@@ -12,6 +12,13 @@ export const config = {
    */
   gatewayUser: process.env.GATEWAY_USER ?? "",
   gatewayPassword: process.env.GATEWAY_PASSWORD ?? "",
+  /**
+   * Virtual key for the inference path. With enforce_auth_on_inference set,
+   * Bifrost rejects /v1 calls without one — which is the point: the wrapper
+   * holds the only sanctioned key, so nothing can reach a provider while
+   * bypassing redaction.
+   */
+  gatewayVirtualKey: process.env.GATEWAY_VIRTUAL_KEY ?? "",
   policyPath: process.env.POLICY_PATH ?? "/data/policy.json",
   postgresHost: process.env.POSTGRES_HOST ?? "localhost",
   postgresPort: Number(process.env.PG_PORT ?? 5432),
@@ -28,4 +35,9 @@ export function gatewayAuthHeader(): Record<string, string> {
   if (!config.gatewayUser && !config.gatewayPassword) return {};
   const encoded = Buffer.from(`${config.gatewayUser}:${config.gatewayPassword}`).toString("base64");
   return { authorization: `Basic ${encoded}` };
+}
+
+/** Credential for the inference path. Admin auth does not satisfy it. */
+export function gatewayInferenceHeader(): Record<string, string> {
+  return config.gatewayVirtualKey ? { "x-bf-vk": config.gatewayVirtualKey } : {};
 }
