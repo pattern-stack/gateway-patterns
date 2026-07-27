@@ -15,7 +15,7 @@ const model = wrapLanguageModel({
 
 const { text } = await generateText({
   model,
-  prompt: "Email holly@acme.com about the renewal",
+  prompt: "Email nadia@example.com about the renewal",
   providerOptions: sessionOptions("conversation-42"),
 });
 ```
@@ -59,8 +59,8 @@ different on every turn, which breaks both the model's grasp of the conversation
 attempt to restore values from an earlier reply.
 
 Pass `sessionOptions(id)` and tokens persist: an entity the session already knows reuses
-its token, and new ones number above the highest already spent. A bare "Holly" in turn
-four still resolves to the "Holly MacNeish" recorded in turn one.
+its token, and new ones number above the highest already spent. A bare "Nadia" in turn
+four still resolves to the "Nadia MacLeod" recorded in turn one.
 
 `providerOptions` is the carrier because the AI SDK has no first-class conversation id and
 forwards this field verbatim through multi-step tool loops. Our namespace is stripped in

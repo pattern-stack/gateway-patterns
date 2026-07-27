@@ -1,8 +1,8 @@
 /**
  * Entity resolution for redaction tokens.
  *
- * Presidio reports every *mention*. A transcript calls the same person "Holly
- * MacNeish", "Holly McNeish", "H. MacNeish" and "Holly", and naive per-string
+ * Presidio reports every *mention*. A transcript calls the same person "Nadia
+ * MacLeod", "Nadia McLeod", "N. MacLeod" and "Nadia", and naive per-string
  * tokenisation turns one contact into four. Downstream CRM extraction then
  * produces four records.
  *
@@ -118,7 +118,7 @@ export function normalize(text: string): string {
     .trim();
 }
 
-/** Metaphone collapses MacNeish / McNeish / Macneish onto one key. */
+/** Metaphone collapses MacLeod / McLeod / Macleod onto one key. */
 export function phonetic(word: string): string {
   if (!word) return "";
   // Mac/Mc is the dominant Anglo-Celtic variant axis and metaphone does not
@@ -197,7 +197,7 @@ export class PersonName {
     this.raw = raw;
     let norm = normalize(raw);
 
-    // "MacNeish, Holly" -> "Holly MacNeish"
+    // "MacLeod, Nadia" -> "Nadia MacLeod"
     const commaParts = raw.split(",");
     if (commaParts.length === 2) {
       const last = commaParts[0]!.trim();
@@ -215,7 +215,7 @@ export class PersonName {
     this.givenKey = expansions[0] ?? this.given;
   }
 
-  /** A single token — "Holly" with no surname. */
+  /** A single token — "Nadia" with no surname. */
   get isBare(): boolean {
     return this.parts.length === 1;
   }
@@ -233,7 +233,7 @@ export class PersonName {
       const weak = AMBIGUOUS_NICKS.has(a) || AMBIGUOUS_NICKS.has(b);
       return [true, weak ? "nickname-ambiguous" : "nickname"];
     }
-    // "H." against "Holly"
+    // "N." against "Nadia"
     if (a.length === 1 || b.length === 1) return [a[0] === b[0], "initial"];
     if (similarity(a, b) >= 0.93) return [true, "given-fuzzy"];
     return [false, ""];

@@ -25,15 +25,15 @@ layer that makes them useful together.
 become `<PERSON_1>` and `<PERSON_2>`, so the model can still tell who owns which
 phone number.
 
-**Resolves name variants.** `Holly MacNeish`, `H. McNeish`, `Holly Macneish` and
-a bare `Holly` all resolve to one token — one contact downstream, not four.
+**Resolves name variants.** `Nadia MacLeod`, `N. McLeod`, `Nadia Macleod` and
+a bare `Nadia` all resolve to one token — one contact downstream, not four.
 Metaphone on surnames, nickname and initial matching on given names, with
 guards against over-merging: Slavic gendered surnames (`Petrov`/`Petrova`) never
 merge, ambiguous diminutives (`Chris` → Christopher *or* Christina) are flagged,
 and a bare first name only attaches when exactly one full name claims it.
 
-**Catches what the NER misses.** Presidio reliably tags `Douglas McFarlane` but
-drops a bare `Holly` in *"Thanks Holly."* — leaking a real name. Once a name is
+**Catches what the NER misses.** Presidio reliably tags `Priya Raman` but
+drops a bare `Nadia` in *"Thanks Nadia."* — leaking a real name. Once a name is
 known to belong to someone in the document, remaining mentions are found by
 propagation, guarded so that *"the bill"* and *"mark the invoice"* stay untouched.
 
@@ -56,7 +56,7 @@ Then:
 
 ```bash
 curl -X POST localhost:8090/api/redact -H 'Content-Type: application/json' \
-  -d '{"text":"Holly MacNeish, 416-555-0142, holly@acme.com"}'
+  -d '{"text":"Nadia MacLeod, 416-555-0142, nadia@example.com"}'
 ```
 
 ## Using it

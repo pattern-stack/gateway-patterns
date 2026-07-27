@@ -78,7 +78,7 @@ Detection is Presidio. Everything after is ours, and it is the part worth unders
 **Consistent pseudonymisation.** Two people become `<PERSON_1>` and `<PERSON_2>`, not one
 flat `<PERSON>` — otherwise the model cannot tell whose phone number is whose.
 
-**Entity resolution.** `Holly MacNeish` / `H. McNeish` / `Holly Macneish` / bare `Holly`
+**Entity resolution.** `Nadia MacLeod` / `N. McLeod` / `Nadia Macleod` / bare `Nadia`
 resolve to one token. Metaphone on surnames, nickname and initial matching on given
 names. Guards against over-merging, because fusing two real people is far harder to
 detect after the fact than under-merging:
@@ -89,8 +89,8 @@ detect after the fact than under-merging:
   `nickname-ambiguous` in the audit.
 - A bare given name attaches only when exactly one full name claims it.
 
-**Propagation.** Presidio tags `Douglas McFarlane` confidently but drops a bare `Holly`
-in *"Thanks Holly."* — leaking a real name. Known names are re-scanned for missed
+**Propagation.** Presidio tags `Priya Raman` confidently but drops a bare `Nadia`
+in *"Thanks Nadia."* — leaking a real name. Known names are re-scanned for missed
 mentions, guarded by capitalisation plus a `WORD_NAMES` list so *"the bill"* and
 *"mark the invoice"* survive.
 
