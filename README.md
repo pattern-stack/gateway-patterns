@@ -2,10 +2,10 @@
 
 A self-hosted AI gateway with PII redaction that no application has to implement.
 
-Apps point their OpenAI client at this instead of the gateway. Personal data is
-detected and replaced with stable tokens before the request leaves the building;
-the model and the gateway's own logs only ever see tokens; real values are put
-back in the response before the caller sees it.
+Apps point their OpenAI client at the wrapper rather than at the provider.
+Personal data is detected and replaced with stable tokens before the request
+leaves the building; the model and the gateway's own logs only ever see tokens;
+real values are put back in the response before the caller sees it.
 
 ```
 app ──▶ wrapper :8090 ──▶ bifrost :8080 ──▶ provider
@@ -61,6 +61,17 @@ curl -X POST localhost:8090/api/redact -H 'Content-Type: application/json' \
 
 ## Using it
 
+Two integration paths, sharing one core.
+
+**As a proxy**, below — anything that speaks OpenAI, in any language, with no
+application changes.
+
+**As [AI SDK middleware](packages/ai-sdk/README.md)** — one wrapped model covers
+every provider the framework has, with no network hop, and it reaches a place a
+proxy structurally cannot: tool-call arguments before dispatch.
+
+### As a proxy
+
 Point any OpenAI-compatible client at the wrapper:
 
 ```python
@@ -106,6 +117,11 @@ wants a warm baseline and never scales to zero.
 
 ## Known gaps
 
+- **The wrapper has no inbound authentication.** Anyone who can reach `:8090`
+  can call `PUT /api/policy` and switch redaction off, or use the `/v1` front
+  door. The gateway behind it *is* authenticated — the wrapper holds admin
+  credentials and the only virtual key — so the exposure is the front door, not
+  the provider. Do not put this on an untrusted network as it stands.
 - Streaming rehydration parses SSE events and reassembles content deltas,
   because a placeholder arrives fragmented across separate events. Non-content
   deltas are flushed in order. Reasoning traces are passed through untouched.
@@ -123,9 +139,10 @@ wants a warm baseline and never scales to zero.
 
 ```
 docker-compose.yml           five services, local-db profile
-.env.example                 ports, database, worker count
+.env.example                 ports, database, workers, gateway credentials
 policy.example.json          19 entities with thresholds and operators
 bifrost/                     derived image (adds git) + store config
+docs/                        decisions and the pipeline guide (mkdocs)
 packages/core/               @gateway-patterns/core — no web, no database
   src/resolve.ts             name parsing, metaphone, nicknames, entity keys
   src/redactor.ts            grouping, propagation, splicing
@@ -134,6 +151,7 @@ packages/core/               @gateway-patterns/core — no web, no database
 packages/service/            @gateway-patterns/service — transport only
   src/server.ts              routes: redaction API, /v1 front door, console
   static/                    policy UI and console
+packages/ai-sdk/             @gateway-patterns/ai-sdk — Vercel AI SDK middleware
 ```
 
 The core carries no web or database imports on purpose. That is what lets the
