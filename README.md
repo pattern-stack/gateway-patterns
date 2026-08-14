@@ -104,6 +104,15 @@ container runtime that can't publish ports (an unprivileged LXC, for example).
 | analyzer | 5002 | stateless, ~700 MB of model per worker |
 | bifrost | 8080 | gateway API + UI |
 | wrapper | 8090 | policy API + UI, OpenAI front door |
+| prometheus | 9090 | behind the `metrics` profile |
+
+**Metrics.** Bifrost exposes Prometheus metrics natively — tokens, cost, upstream
+latency, retries and per-key health, none of which the wrapper can see from in
+front. Add `metrics` to `COMPOSE_PROFILES` to scrape them. `/metrics` is
+authenticated like the rest of Bifrost's API, so `just deploy` writes
+`prometheus/secrets/` from `.env`; Prometheus does no environment expansion of
+its own. Retention defaults to 30 days or 4 GB, whichever comes first
+(`PROM_RETENTION_TIME`, `PROM_RETENTION_SIZE`).
 
 **Bring your own database.** Delete `COMPOSE_PROFILES=local-db` from `.env` and
 point `PG_*` at RDS, Aurora, or Cloud SQL. Nothing else changes — verified by
@@ -117,6 +126,9 @@ wants a warm baseline and never scales to zero.
 
 ## Known gaps
 
+- **Prometheus has no inbound authentication either**, and its UI can read every
+  metric the gateway emits. Same rule as the wrapper: LAN or a tunnel, not an
+  untrusted network.
 - **The wrapper has no inbound authentication.** Anyone who can reach `:8090`
   can call `PUT /api/policy` and switch redaction off, or use the `/v1` front
   door. The gateway behind it *is* authenticated — the wrapper holds admin
@@ -138,7 +150,8 @@ wants a warm baseline and never scales to zero.
 ## Layout
 
 ```
-docker-compose.yml           five services, local-db profile
+docker-compose.yml           five services, plus local-db and metrics profiles
+prometheus/prometheus.yml    scrape config; credentials come from files
 .env.example                 ports, database, workers, gateway credentials
 policy.example.json          19 entities with thresholds and operators
 bifrost/                     derived image (adds git) + store config
