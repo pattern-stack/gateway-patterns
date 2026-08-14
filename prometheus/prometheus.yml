@@ -1,0 +1,31 @@
+# Scrape config for the gateway stack.
+#
+# Host networking means every service shares one address, so targets are ports
+# on localhost rather than container names.
+#
+# Credentials come from files, not from this config: Prometheus does no
+# environment expansion in its config file, and .env is the single source of the
+# gateway credentials. `just deploy` writes both files from .env before starting
+# the container.
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  external_labels:
+    stack: gateway-patterns
+
+scrape_configs:
+  # Bifrost authenticates /metrics exactly like the rest of its API. An
+  # unauthenticated scrape gets a 401 with a JSON body, which surfaces as a
+  # content-type/parse error on the target rather than anything that says
+  # "auth" — check the credential files first when this target goes down.
+  - job_name: bifrost
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["localhost:8080"]
+    basic_auth:
+      username_file: /etc/prometheus/secrets/gateway_user
+      password_file: /etc/prometheus/secrets/gateway_password
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

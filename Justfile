@@ -7,6 +7,7 @@ mod sdlc '.claude/sdlc.justfile'
 CT := env('GATEWAY_CT', '504')
 HOST := env('GATEWAY_HOST', '10.88.111.51')
 PORT := env('GATEWAY_PORT', '8090')
+PROM_PORT := env('PROM_PORT', '9090')
 REMOTE := '/opt/ai-gateway'
 STAMP := '/opt/ai-gateway/.deployed-commit'
 TREE  := '/opt/ai-gateway/.deployed-tree'
@@ -33,13 +34,19 @@ deploy: _deploy-guard verify
     # git archive ships exactly what is committed — never working-tree cruft.
     # The box drifted from main three times before this recipe existed.
     git archive HEAD -o /tmp/gateway-deploy.tar.gz \
-        package.json package-lock.json docker-compose.yml packages
+        package.json package-lock.json docker-compose.yml packages prometheus
     sudo pct exec {{CT}} -- mkdir -p /opt/stage
     sudo pct push {{CT}} /tmp/gateway-deploy.tar.gz /opt/stage/gateway-deploy.tar.gz
     sudo pct exec {{CT}} -- bash -c \
-        'cd {{REMOTE}} && rm -rf packages package.json package-lock.json && tar xzf /opt/stage/gateway-deploy.tar.gz'
+        'cd {{REMOTE}} && rm -rf packages package.json package-lock.json prometheus/prometheus.yml && tar xzf /opt/stage/gateway-deploy.tar.gz'
+    just _prom-credentials
     echo "→ rebuilding"
     sudo pct exec {{CT}} -- bash -c 'cd {{REMOTE}} && docker compose up -d --build wrapper 2>&1 | tail -2'
+    # Only when the metrics profile is on. Naming the service would enable the
+    # profile implicitly, which would start Prometheus on a box that never asked
+    # for it.
+    sudo pct exec {{CT}} -- bash -c \
+        'cd {{REMOTE}} && docker compose config --services | grep -qx prometheus && docker compose up -d prometheus 2>&1 | tail -2 || true'
     # Stamped only after the rebuild succeeds, so a failed deploy never claims
     # to be current. Two stamps: the commit for reporting, and a hash of what was
     # actually shipped for the drift decision — otherwise a docs-only commit
@@ -101,7 +108,39 @@ deploy-verify:
     case "$out" in
         *MacLeod*|*McLeod*|*Nadia*) echo "  ✗ a real name survived redaction"; exit 1 ;;
     esac
+    # Soft check: a box without the metrics profile is a valid deployment.
+    if curl -sf -o /dev/null "http://{{HOST}}:{{PROM_PORT}}/-/ready"; then
+        up=$(curl -sf -G "http://{{HOST}}:{{PROM_PORT}}/api/v1/query" \
+            --data-urlencode 'query=up{job="bifrost"}' | jq -r '.data.result[0].value[1] // "0"')
+        echo "  prometheus : up{job=bifrost} = ${up}"
+        if [ "$up" != "1" ]; then
+            echo "  ✗ Prometheus cannot scrape Bifrost — check prometheus/secrets/ against .env"
+            exit 1
+        fi
+    else
+        echo "  prometheus : not enabled (metrics profile off)"
+    fi
     echo "  ✓ verified"
+
+# Reload the Prometheus config in place, without the lifecycle API.
+# That API stays disabled: it is unauthenticated, and /-/quit sits behind the
+# same flag as /-/reload.
+prom-reload:
+    sudo pct exec {{CT}} -- docker kill -s HUP prometheus
+
+# Prometheus reads credentials from files; Prometheus does no env expansion and
+# .env stays the single source. Rewritten every deploy, so rotating the gateway
+# password in .env needs no extra step here.
+_prom-credentials:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    sudo pct exec {{CT}} -- bash -c 'cd {{REMOTE}} && \
+        install -d -m 700 -o 65534 -g 65534 prometheus/secrets && \
+        for v in GATEWAY_USER GATEWAY_PASSWORD; do \
+            f=prometheus/secrets/$(echo "$v" | tr "A-Z" "a-z"); \
+            printf "%s" "$(grep -m1 "^${v}=" .env | cut -d= -f2-)" > "$f"; \
+            chown 65534:65534 "$f"; chmod 400 "$f"; \
+        done'
 
 # Refuse to ship anything that cannot be reproduced from git.
 _deploy-guard:
@@ -125,4 +164,4 @@ _deploy-guard:
 
 # Hash of exactly the paths `deploy` ships — the real drift signal.
 _shipped-hash:
-    @git ls-tree HEAD package.json package-lock.json docker-compose.yml packages | git hash-object --stdin
+    @git ls-tree HEAD package.json package-lock.json docker-compose.yml packages prometheus | git hash-object --stdin

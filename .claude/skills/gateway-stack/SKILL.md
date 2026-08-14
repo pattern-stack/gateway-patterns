@@ -45,6 +45,7 @@ One LXC, five Docker containers, host networking throughout.
 | analyzer | 5002 | no | Presidio; ~700 MB of spaCy model **per worker** |
 | bifrost | 8080 | via postgres | gateway API + UI |
 | wrapper | 8090 | policy file | redaction API, `/v1` front door, policy UI, console |
+| prometheus | 9090 | tsdb volume | behind the `metrics` profile; scrapes bifrost |
 
 Deployment lives at `/opt/ai-gateway/` on the host; the repo is the source of truth.
 
@@ -54,6 +55,32 @@ sudo pct exec <ctid> -- docker logs pii-wrapper --tail 40
 curl -s http://<host>:8090/api/console/status | jq .      # all five, one call
 curl -s http://<host>:8090/api/console/metrics | jq .      # what the guard costs
 ```
+
+## Metrics
+
+Two different things are called metrics here. The wrapper's
+`/api/console/metrics` is a JSON snapshot of what redaction costs. Bifrost's
+`:8080/metrics` is Prometheus text covering the half the wrapper cannot see —
+tokens, cost, upstream latency, retries, per-key health — because the wrapper
+sits in front of routing, not inside it.
+
+Prometheus runs in the same LXC behind the `metrics` compose profile, scraping
+`localhost:8080` every 15s. Add `metrics` to `COMPOSE_PROFILES` in `.env` to
+enable it; `just deploy` then keeps it running and `just prom-reload` re-reads
+the config without a restart.
+
+**`/metrics` is authenticated.** Bifrost applies admin auth to it like any other
+API route, and an unauthenticated scrape returns a 401 with a *JSON* body — so
+the target fails on content type and Prometheus reports a parse error, never the
+word "auth". Prometheus does no environment expansion in its config, so the
+credentials live in `prometheus/secrets/gateway_{user,password}`, written from
+`.env` on every deploy and owned by uid 65534 (the image's user). If the bifrost
+target is down, diff those two files against `.env` first.
+
+The TSDB is a **named volume**, not a bind mount — the image ships `/prometheus`
+owned by its unprivileged user, and a fresh bind mount lands root-owned and
+fails to open. The lifecycle API stays off: it is unauthenticated, and `/-/quit`
+sits behind the same flag as `/-/reload`.
 
 ## Why the guard sits in front, not inside
 
@@ -164,8 +191,8 @@ scale to zero.
 - `/v1/responses` and `/v1/embeddings` are **refused**, not forwarded. A redaction gateway
   with a bypass is worse than none.
 - Policy has no schema version; new fields take code defaults until something writes the file.
-- Neither service has authentication. Anyone who can reach the policy UI can switch redaction
-  off.
+- Neither service has authentication, nor does Prometheus. Anyone who can reach the policy UI
+  can switch redaction off; anyone who can reach `:9090` can read every metric.
 
 ## Layout
 

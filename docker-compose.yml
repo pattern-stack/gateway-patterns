@@ -9,6 +9,7 @@
 #   5002  analyzer      presidio
 #   8080  bifrost       gateway API + UI
 #   8090  wrapper       PII policy API + control UI
+#   9090  prometheus    (profile: metrics — scrapes bifrost's native /metrics)
 services:
   postgres:
     image: postgres:17-alpine
@@ -101,3 +102,30 @@ services:
       POLICY_PATH: /data/policy.json
     volumes:
       - ./wrapper-data:/data
+
+  # Bifrost exposes Prometheus metrics natively at :8080/metrics — token counts,
+  # cost, upstream latency and per-key health, none of which the wrapper sees.
+  # Behind the `metrics` profile so the default stack stays five containers.
+  prometheus:
+    image: prom/prometheus:v3.7.3
+    container_name: prometheus
+    restart: unless-stopped
+    network_mode: host
+    profiles: ["metrics"]
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # Written from .env by `just deploy`; the image runs as uid 65534.
+      - ./prometheus/secrets:/etc/prometheus/secrets:ro
+      # A named volume, not a bind mount: the image ships /prometheus owned by
+      # its unprivileged user, and a fresh bind mount would land root-owned and
+      # fail to open the TSDB.
+      - prometheus-data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROM_RETENTION_TIME:-30d}
+      - --storage.tsdb.retention.size=${PROM_RETENTION_SIZE:-4GB}
+      - --web.listen-address=:${PROM_PORT:-9090}
+
+volumes:
+  prometheus-data:
