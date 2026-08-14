@@ -46,6 +46,7 @@ One LXC, five Docker containers, host networking throughout.
 | bifrost | 8080 | via postgres | gateway API + UI |
 | wrapper | 8090 | policy file | redaction API, `/v1` front door, policy UI, console |
 | prometheus | 9090 | tsdb volume | behind the `metrics` profile; scrapes bifrost |
+| grafana | 3000 | volume + files | behind the `metrics` profile; dashboards provisioned read-only |
 
 Deployment lives at `/opt/ai-gateway/` on the host; the repo is the source of truth.
 
@@ -81,6 +82,24 @@ The TSDB is a **named volume**, not a bind mount — the image ships `/prometheu
 owned by its unprivileged user, and a fresh bind mount lands root-owned and
 fails to open. The lifecycle API stays off: it is unauthenticated, and `/-/quit`
 sits behind the same flag as `/-/reload`.
+
+**Prometheus 3 rewrites histogram bucket labels.** Bifrost exports `le="0"`; the
+TSDB stores `le="0.0"`, so a selector written from reading the exposition text
+matches nothing — and returns an empty result, not an error. Query
+`count by (le) (<metric>_bucket)` to see the stored form, and prefer a regex
+(`le=~"0(\\.0)?"`) over either literal.
+
+**Grafana** serves the *Bifrost Gateway* dashboard on `:3000`, provisioned from
+`grafana/` — datasource, dashboard provider, and the dashboard JSON itself. Both
+mounts are read-only, which is deliberate: it makes the repo the only way the box
+changes, at the cost that **editing in the browser cannot be saved**. The workflow
+is edit → *Export → JSON* → commit over `grafana/dashboards/bifrost-gateway.json`.
+Anonymous access is Viewer; editing needs the admin login from `.env`.
+
+Provisioning fails *quietly* — a bad datasource uid or malformed JSON leaves
+Grafana up and serving an empty dashboard list rather than erroring. `deploy-verify`
+asserts `/api/dashboards/uid/bifrost-gateway` returns a title for that reason;
+`docker logs grafana` carries the parse error when it doesn't.
 
 ## Why the guard sits in front, not inside
 

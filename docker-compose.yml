@@ -113,19 +113,52 @@ services:
     network_mode: host
     profiles: ["metrics"]
     volumes:
-      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      # Written from .env by `just deploy`; the image runs as uid 65534.
-      - ./prometheus/secrets:/etc/prometheus/secrets:ro
+      # The whole directory, never the single file. A bind-mounted file that the
+      # deploy replaces leaves the container holding the deleted inode — it keeps
+      # serving the old config with no error anywhere. Mounting the directory
+      # survives a file swap; secrets/ rides along inside it.
+      - ./prometheus:/etc/prometheus/conf:ro
       # A named volume, not a bind mount: the image ships /prometheus owned by
       # its unprivileged user, and a fresh bind mount would land root-owned and
       # fail to open the TSDB.
       - prometheus-data:/prometheus
     command:
-      - --config.file=/etc/prometheus/prometheus.yml
+      - --config.file=/etc/prometheus/conf/prometheus.yml
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=${PROM_RETENTION_TIME:-30d}
       - --storage.tsdb.retention.size=${PROM_RETENTION_SIZE:-4GB}
       - --web.listen-address=:${PROM_PORT:-9090}
 
+  # Dashboards are provisioned from files and the mount is read-only, so the box
+  # cannot drift from the repo: edits in the browser have nowhere to save. Export
+  # the JSON and commit it instead.
+  grafana:
+    image: grafana/grafana:12.3.0
+    container_name: grafana
+    restart: unless-stopped
+    network_mode: host
+    profiles: ["metrics"]
+    environment:
+      GF_SERVER_HTTP_PORT: ${GRAFANA_PORT:-3000}
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      # Read-only without a login, edit only as admin. The stack's other ports are
+      # already open on the LAN; making the dashboard the one thing behind a login
+      # would buy no security while costing the link that just works.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_BASIC_ENABLED: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      # Named volume for the same reason as Prometheus: the image ships this path
+      # owned by its own uid (472), and a fresh bind mount lands root-owned.
+      - grafana-data:/var/lib/grafana
+
 volumes:
   prometheus-data:
+  grafana-data:
