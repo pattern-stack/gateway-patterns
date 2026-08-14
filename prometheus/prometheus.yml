@@ -23,8 +23,8 @@ scrape_configs:
     static_configs:
       - targets: ["localhost:8080"]
     basic_auth:
-      username_file: /etc/prometheus/secrets/gateway_user
-      password_file: /etc/prometheus/secrets/gateway_password
+      username_file: /etc/prometheus/conf/secrets/gateway_user
+      password_file: /etc/prometheus/conf/secrets/gateway_password
 
   - job_name: prometheus
     static_configs:

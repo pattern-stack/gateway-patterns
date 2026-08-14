@@ -8,6 +8,7 @@ CT := env('GATEWAY_CT', '504')
 HOST := env('GATEWAY_HOST', '10.88.111.51')
 PORT := env('GATEWAY_PORT', '8090')
 PROM_PORT := env('PROM_PORT', '9090')
+GRAFANA_PORT := env('GRAFANA_PORT', '3000')
 REMOTE := '/opt/ai-gateway'
 STAMP := '/opt/ai-gateway/.deployed-commit'
 TREE  := '/opt/ai-gateway/.deployed-tree'
@@ -34,11 +35,17 @@ deploy: _deploy-guard verify
     # git archive ships exactly what is committed — never working-tree cruft.
     # The box drifted from main three times before this recipe existed.
     git archive HEAD -o /tmp/gateway-deploy.tar.gz \
-        package.json package-lock.json docker-compose.yml packages prometheus
+        package.json package-lock.json docker-compose.yml packages prometheus grafana
     sudo pct exec {{CT}} -- mkdir -p /opt/stage
     sudo pct push {{CT}} /tmp/gateway-deploy.tar.gz /opt/stage/gateway-deploy.tar.gz
+    # `prometheus/` and `grafana/` are bind-mounted into running containers, so
+    # their directories are cleared file-by-file rather than rm -rf'd: deleting a
+    # mounted directory leaves the container holding a deleted inode, seeing an
+    # empty mount, and reporting nothing. Credentials go back in below.
     sudo pct exec {{CT}} -- bash -c \
-        'cd {{REMOTE}} && rm -rf packages package.json package-lock.json prometheus/prometheus.yml && tar xzf /opt/stage/gateway-deploy.tar.gz'
+        'cd {{REMOTE}} && rm -rf packages package.json package-lock.json && \
+         find prometheus grafana -type f -delete 2>/dev/null; \
+         tar xzf /opt/stage/gateway-deploy.tar.gz'
     just _prom-credentials
     echo "→ rebuilding"
     sudo pct exec {{CT}} -- bash -c 'cd {{REMOTE}} && docker compose up -d --build wrapper 2>&1 | tail -2'
@@ -46,7 +53,11 @@ deploy: _deploy-guard verify
     # profile implicitly, which would start Prometheus on a box that never asked
     # for it.
     sudo pct exec {{CT}} -- bash -c \
-        'cd {{REMOTE}} && docker compose config --services | grep -qx prometheus && docker compose up -d prometheus 2>&1 | tail -2 || true'
+        'cd {{REMOTE}} && docker compose config --services | grep -qx prometheus && docker compose up -d prometheus grafana 2>&1 | tail -3 || true'
+    # Config is a file swap, not an image change, so compose sees nothing to do —
+    # Prometheus needs telling. Grafana's provisioner re-walks on its own.
+    sudo pct exec {{CT}} -- bash -c \
+        'docker ps --format "{{{{.Names}}}}" | grep -qx prometheus && docker kill -s HUP prometheus >/dev/null || true'
     # Stamped only after the rebuild succeeds, so a failed deploy never claims
     # to be current. Two stamps: the commit for reporting, and a hash of what was
     # actually shipped for the drift decision — otherwise a docs-only commit
@@ -117,10 +128,41 @@ deploy-verify:
             echo "  ✗ Prometheus cannot scrape Bifrost — check prometheus/secrets/ against .env"
             exit 1
         fi
+        # Provisioning failures are quiet: Grafana starts fine, serves the UI, and
+        # simply has no dashboard. Assert the dashboard is actually there.
+        # Grafana takes a few seconds longer to bind than Prometheus, and a just-
+        # recreated container would otherwise fail this on connection refused.
+        title=$(curl -s --retry 10 --retry-delay 2 --retry-connrefused \
+            "http://{{HOST}}:{{GRAFANA_PORT}}/api/dashboards/uid/bifrost-gateway" \
+            | jq -r '.dashboard.title // "missing"')
+        echo "  grafana    : ${title}"
+        if [ "$title" = "missing" ]; then
+            echo "  ✗ Grafana is up but the dashboard did not provision — check docker logs grafana"
+            exit 1
+        fi
+        # …and that it is answering from the file we just shipped. Grafana keeps
+        # serving a dashboard out of its own database long after the mount that
+        # provisioned it has gone stale, so the check above passes on a box whose
+        # config files the containers can no longer see.
+        if ! sudo pct exec {{CT}} -- docker exec grafana test -f /var/lib/grafana/dashboards/bifrost-gateway.json; then
+            echo "  ✗ Grafana's dashboard mount is stale — fix with 'just recreate-metrics'"
+            exit 1
+        fi
+        if ! sudo pct exec {{CT}} -- docker exec prometheus test -f /etc/prometheus/conf/prometheus.yml; then
+            echo "  ✗ Prometheus's config mount is stale — fix with 'just recreate-metrics'"
+            exit 1
+        fi
     else
         echo "  prometheus : not enabled (metrics profile off)"
     fi
     echo "  ✓ verified"
+
+# Rebind the observability containers to their config directories. Only needed
+# if a mount goes stale — deploy no longer deletes the directories that would
+# cause it, and deploy-verify fails loudly if one ever does.
+recreate-metrics:
+    sudo pct exec {{CT}} -- bash -c \
+        'cd {{REMOTE}} && docker compose up -d --force-recreate prometheus grafana'
 
 # Reload the Prometheus config in place, without the lifecycle API.
 # That API stays disabled: it is unauthenticated, and /-/quit sits behind the
@@ -164,4 +206,4 @@ _deploy-guard:
 
 # Hash of exactly the paths `deploy` ships — the real drift signal.
 _shipped-hash:
-    @git ls-tree HEAD package.json package-lock.json docker-compose.yml packages prometheus | git hash-object --stdin
+    @git ls-tree HEAD package.json package-lock.json docker-compose.yml packages prometheus grafana | git hash-object --stdin

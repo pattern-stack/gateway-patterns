@@ -105,6 +105,7 @@ container runtime that can't publish ports (an unprivileged LXC, for example).
 | bifrost | 8080 | gateway API + UI |
 | wrapper | 8090 | policy API + UI, OpenAI front door |
 | prometheus | 9090 | behind the `metrics` profile |
+| grafana | 3000 | behind the `metrics` profile |
 
 **Metrics.** Bifrost exposes Prometheus metrics natively — tokens, cost, upstream
 latency, retries and per-key health, none of which the wrapper can see from in
@@ -113,6 +114,14 @@ authenticated like the rest of Bifrost's API, so `just deploy` writes
 `prometheus/secrets/` from `.env`; Prometheus does no environment expansion of
 its own. Retention defaults to 30 days or 4 GB, whichever comes first
 (`PROM_RETENTION_TIME`, `PROM_RETENTION_SIZE`).
+
+**Dashboard.** The same profile runs Grafana on `:3000` with a *Bifrost Gateway*
+dashboard — spend, throughput, latency percentiles, error and retry rates, per-key
+health — filterable by model, provider and virtual key. Both the datasource and
+the dashboard are provisioned from `grafana/` and mounted read-only, so the box
+cannot drift from the repo: browser edits have nowhere to save. To change a panel,
+edit it in the UI, use **Export → JSON**, and commit the result over
+`grafana/dashboards/bifrost-gateway.json`.
 
 **Bring your own database.** Delete `COMPOSE_PROFILES=local-db` from `.env` and
 point `PG_*` at RDS, Aurora, or Cloud SQL. Nothing else changes — verified by
