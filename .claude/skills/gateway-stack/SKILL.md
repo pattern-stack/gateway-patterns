@@ -49,6 +49,13 @@ One LXC, five Docker containers, host networking throughout.
 
 Deployment lives at `/opt/ai-gateway/` on the host; the repo is the source of truth.
 
+**Bifrost is pinned** in `bifrost/Dockerfile` (never `:latest`) and is *not* shipped by
+`just deploy` — upgrade it by changing the pin, copying the Dockerfile to
+`/opt/ai-gateway/bifrost/`, then `docker compose build --pull bifrost && docker compose up -d --no-deps bifrost`.
+Migrations run on startup against Postgres and **v2 migrations are irreversible** — `pg_dump`
+first; rolling the image back does not roll the schema back. Upgraded v1.6.6 → v1.6.11 → v2.7.0
+on 2026-11-29 (dump + `pre-bifrost-v2` CT snapshot taken).
+
 ```bash
 sudo pct exec <ctid> -- bash -c 'cd /opt/ai-gateway && docker compose up -d --build wrapper'
 sudo pct exec <ctid> -- docker logs pii-wrapper --tail 40
